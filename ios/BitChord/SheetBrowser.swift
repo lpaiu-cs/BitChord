@@ -8,20 +8,20 @@ import WebKit
 ///
 /// It is also the extension's `tabs` and `scripting` (shim.ts): Discord's
 /// connect flow opens discord.com in a sheet and reads its session there.
+/// Hosts a sign-in opens inside the app; every other link goes to Safari.
+private let inAppHosts: [String] = [
+    #"(^|\.)google\.com$"#,
+    #"(^|\.)youtube\.com$"#,
+    #"(^|\.)gstatic\.com$"#,
+    #"^accounts\.spotify\.com$"#,
+    #"^open\.spotify\.com$"#,
+    #"^(www\.)?spotify\.com$"#,
+    #"^(www\.)?discord\.com$"#,
+]
+
 @MainActor
 final class SheetBrowser {
-    /// Hosts a sign-in opens inside the app; every other link goes to Safari.
-    private static let inAppHosts: [String] = [
-        #"(^|\.)google\.com$"#,
-        #"(^|\.)youtube\.com$"#,
-        #"(^|\.)gstatic\.com$"#,
-        #"^accounts\.spotify\.com$"#,
-        #"^open\.spotify\.com$"#,
-        #"^(www\.)?spotify\.com$"#,
-        #"^(www\.)?discord\.com$"#,
-    ]
-
-    nonisolated static func opensInApp(_ url: URL) -> Bool {
+    static func opensInApp(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
         return inAppHosts.contains { host.range(of: $0, options: .regularExpression) != nil }
     }
@@ -58,7 +58,7 @@ final class SheetBrowser {
     }
 
     func list() -> [[String: Any]] {
-        sheets.map { id, sheet in ["id": id, "url": sheet.currentURL.absoluteString] }
+        sheets.map { id, sheet -> [String: Any] in ["id": id, "url": sheet.currentURL.absoluteString] }
     }
 
     func close(_ id: Int) {

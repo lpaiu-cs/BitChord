@@ -24,6 +24,7 @@ targets:
     sources:
       - path: BitChord
         excludes:
+          - "Info.plist"
           - "Web"
           - "Web/**"
       # The site and the injected scripts (ios/scripts/build-web.sh), copied

@@ -112,8 +112,8 @@ final class WebViewController: UIViewController {
         } else {
             payload = "null"
         }
-        let name = (try? String(data: JSONSerialization.data(withJSONObject: [name]), encoding: .utf8)) ?? "[\"\"]"
-        let script = "window.__bitchordNative && window.__bitchordNative(\(name)[0], \(payload));"
+        let quotedName = (try? String(data: JSONSerialization.data(withJSONObject: [name]), encoding: .utf8)) ?? "[\"\"]"
+        let script = "window.__bitchordNative && window.__bitchordNative(\(quotedName)[0], \(payload));"
         webView.evaluateJavaScript(script, in: nil, in: bridgeWorld) { _ in }
     }
 

@@ -82,7 +82,7 @@ final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
         if relative.isEmpty || !FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory) || isDirectory.boolValue {
             file = siteRoot.appendingPathComponent("index.html")
         }
-        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
+        guard var data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
             let headers = ["Content-Type": "text/plain; charset=utf-8"]
             let body = Data("BitChord: the site isn't in the app bundle. Run ios/scripts/build-web.sh, then build again.".utf8)
             task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: headers)!)
@@ -91,6 +91,10 @@ final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let type = Self.contentType(for: file)
+        if type.hasPrefix("text/html"), let html = String(data: data, encoding: .utf8) {
+            // The header below says it too; the tag holds even if WebKit ignores a scheme handler's header.
+            data = Data(html.replacingOccurrences(of: "<head>", with: "<head><meta name=\"referrer\" content=\"no-referrer\" />").utf8)
+        }
         var headers = [
             "Content-Type": type,
             "Content-Length": String(data.count),

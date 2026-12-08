@@ -23,6 +23,12 @@ final class SmokeTests: XCTestCase {
         XCTAssertEqual(flag, "ios")
     }
 
+    func testAppOriginIsASecureContext() async throws {
+        // crypto.subtle signs the YouTube session (SAPISIDHASH) and Spotify's TOTP; randomUUID needs it too.
+        let answer = try await evaluate("return [window.isSecureContext, typeof crypto.subtle, typeof crypto.randomUUID].join(',')") as? String
+        XCTAssertEqual(answer, "true,object,function")
+    }
+
     func testBridgeAnswersPing() async throws {
         let answer = try await bridgeCall("ping")
         XCTAssertEqual(answer["ok"] as? Bool, true, "ping: \(answer)")
@@ -68,7 +74,8 @@ final class SmokeTests: XCTestCase {
 
     func testATrackPlays() async throws {
         // The Debug page's test set: its first button plays a track through the whole engine.
-        _ = try await evaluate("history.pushState({}, '', '/debug'); dispatchEvent(new PopStateEvent('popstate')); return true")
+        controller.webView.load(URLRequest(url: URL(string: "bitchord://app/debug")!))
+        try await waitFor("location.pathname === '/debug' && document.readyState === 'complete'", timeout: 60)
         try await waitFor("!!document.querySelector('[data-testid=track-log]') && !!document.querySelector('li button code')", timeout: 30)
         _ = try await evaluate("document.querySelector('li button code').closest('button').click(); return true")
 
@@ -125,7 +132,8 @@ final class SmokeTests: XCTestCase {
             if (try? await evaluate("return Boolean(\(condition))")) as? Bool == true { return }
             try await Task.sleep(nanoseconds: 250_000_000)
         }
-        XCTFail("timed out waiting for: \(condition)")
+        let page = (try? await evaluate("return location.href + ' | ' + document.body.innerText.slice(0, 600)")) as? String
+        XCTFail("timed out waiting for: \(condition)\nthe page: \(page ?? "unreadable")")
         throw CancellationError()
     }
 
