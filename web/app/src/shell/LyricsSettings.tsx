@@ -177,7 +177,7 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
           </ol>
 
           {/* The desktop app reaches every provider itself. */}
-          {!config.desktop && (
+          {!config.standalone && (
             <>
               <h3 className={section}>Extension access</h3>
               {granted === null ? (

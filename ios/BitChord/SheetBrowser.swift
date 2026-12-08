@@ -1,0 +1,212 @@
+import UIKit
+import WebKit
+
+/// The app's built-in browser, as web/desktop/src/windows.ts is the desktop
+/// app's: Google, Spotify and Discord sign-ins open in a sheet whose web view
+/// shares the app's cookies, so the session they set is the one the bridge
+/// uses. A sheet closes itself once its sign-in finishes.
+///
+/// It is also the extension's `tabs` and `scripting` (shim.ts): Discord's
+/// connect flow opens discord.com in a sheet and reads its session there.
+@MainActor
+final class SheetBrowser {
+    /// Hosts a sign-in opens inside the app; every other link goes to Safari.
+    private static let inAppHosts: [String] = [
+        #"(^|\.)google\.com$"#,
+        #"(^|\.)youtube\.com$"#,
+        #"(^|\.)gstatic\.com$"#,
+        #"^accounts\.spotify\.com$"#,
+        #"^open\.spotify\.com$"#,
+        #"^(www\.)?spotify\.com$"#,
+        #"^(www\.)?discord\.com$"#,
+    ]
+
+    nonisolated static func opensInApp(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+        return inAppHosts.contains { host.range(of: $0, options: .regularExpression) != nil }
+    }
+
+    /// Google turns away sign-ins from web views it recognises as embedded;
+    /// the sheets say they're Safari, as a sign-in in Safari would.
+    static let safariUserAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
+
+    private weak var presenter: UIViewController?
+    private let cookieJar: CookieJar
+    private var sheets: [Int: BrowserSheet] = [:]
+    private var nextId = 1
+
+    init(presenter: UIViewController, cookieJar: CookieJar) {
+        self.presenter = presenter
+        self.cookieJar = cookieJar
+    }
+
+    /// Opens [url] in a new sheet; returns its tab id.
+    func open(_ url: URL) -> Int {
+        let id = nextId
+        nextId += 1
+        let sheet = BrowserSheet(id: id, url: url, cookieJar: cookieJar) { [weak self] closed in
+            self?.sheets[closed] = nil
+        }
+        sheets[id] = sheet
+        let navigation = UINavigationController(rootViewController: sheet)
+        navigation.presentationController?.delegate = sheet
+        var top = presenter
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
+        top?.present(navigation, animated: true)
+        return id
+    }
+
+    func list() -> [[String: Any]] {
+        sheets.map { id, sheet in ["id": id, "url": sheet.currentURL.absoluteString] }
+    }
+
+    func close(_ id: Int) {
+        sheets[id]?.close()
+    }
+
+    /// Runs a function body in the sheet's page (scripting.executeScript, world MAIN).
+    func exec(_ id: Int, source: String) async throws -> Any? {
+        guard let sheet = sheets[id] else { throw BridgeError.noTab(id) }
+        return try await sheet.run(source)
+    }
+}
+
+/// One sheet of the built-in browser.
+@MainActor
+final class BrowserSheet: UIViewController, UIAdaptivePresentationControllerDelegate {
+    /// A sign-in that finished: it started on [start], has come back to
+    /// [landed], and the session cookie is there (as windows.ts decides it).
+    private struct Finish {
+        let start: String
+        let landed: String
+        let cookieURL: URL
+        let cookieName: String
+    }
+
+    private static let finishes = [
+        Finish(
+            start: #"^https://accounts\.google\.com/"#,
+            landed: #"^https://(music|www)\.youtube\.com/"#,
+            cookieURL: URL(string: "https://music.youtube.com/")!,
+            cookieName: "SAPISID"
+        ),
+        Finish(
+            start: #"^https://accounts\.spotify\.com/"#,
+            landed: #"^https://open\.spotify\.com/"#,
+            cookieURL: URL(string: "https://open.spotify.com/")!,
+            cookieName: "sp_dc"
+        ),
+    ]
+
+    let id: Int
+    private let initialURL: URL
+    private let cookieJar: CookieJar
+    private let onClose: (Int) -> Void
+    private var webView: WKWebView!
+    private var started: Finish?
+    private var closed = false
+
+    var currentURL: URL { webView?.url ?? initialURL }
+
+    init(id: Int, url: URL, cookieJar: CookieJar, onClose: @escaping (Int) -> Void) {
+        self.id = id
+        initialURL = url
+        self.cookieJar = cookieJar
+        self.onClose = onClose
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        navigationItem.title = initialURL.host
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeTapped))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(reloadTapped))
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        let webView = WKWebView(frame: view.bounds, configuration: configuration)
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        webView.customUserAgent = SheetBrowser.safariUserAgent
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+        if #available(iOS 16.4, *) { webView.isInspectable = true }
+        view.addSubview(webView)
+        self.webView = webView
+        webView.load(URLRequest(url: initialURL))
+    }
+
+    @objc private func closeTapped() { close() }
+    @objc private func reloadTapped() { webView.reload() }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        onClose(id)
+        navigationController?.dismiss(animated: true)
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard !closed else { return }
+        closed = true
+        onClose(id)
+    }
+
+    func run(_ source: String) async throws -> Any? {
+        try await withCheckedThrowingContinuation { continuation in
+            webView.callAsyncJavaScript(source, arguments: [:], in: nil, in: .page) { result in
+                switch result {
+                case let .success(value): continuation.resume(returning: value)
+                case let .failure(error): continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Closes the sheet once a sign-in it saw start has landed with its session.
+    private func checkFinished(_ url: URL) {
+        let address = url.absoluteString
+        if let finish = Self.finishes.first(where: { address.range(of: $0.start, options: .regularExpression) != nil }) {
+            started = finish
+            return
+        }
+        guard let finish = started, address.range(of: finish.landed, options: .regularExpression) != nil else { return }
+        Task { @MainActor in
+            let cookies = await cookieJar.cookies(for: finish.cookieURL)
+            if cookies.contains(where: { $0.name == finish.cookieName }) { close() }
+        }
+    }
+}
+
+extension BrowserSheet: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if let url = webView.url {
+            navigationItem.title = url.host
+            checkFinished(url)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let url = webView.url { checkFinished(url) }
+    }
+}
+
+extension BrowserSheet: WKUIDelegate {
+    /// A popup (Google's account chooser, "Continue with Google") opens in the same sheet.
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+            webView.load(URLRequest(url: url))
+        }
+        return nil
+    }
+}

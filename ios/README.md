@@ -1,0 +1,65 @@
+# BitChord for iOS (개인용 포크)
+
+BitChord의 웹 플레이어(`web/app`)를 iPhone 앱으로 감싼 버전입니다. 안드로이드 앱(Kotlin)을 옮긴 것이 아니라, 데스크톱 앱(`web/desktop`, Electron)과 같은 방식으로 **웹 플레이어 + 확장 프로그램의 일**을 한 앱 안에서 돌립니다.
+
+## 구조
+
+| 조각 | 하는 일 |
+|---|---|
+| `BitChord/WebViewController.swift` | 앱 화면. 번들에 든 사이트를 `bitchord://app/`에서 WKWebView로 띄운다. 로그인 시트와 쿠키를 공유한다. |
+| `BitChord/AppSchemeHandler.swift` | `bitchord://app/…` 응답. 사이트 파일을 내주고, `/__bc/net`은 네트워크 프록시로 넘긴다. |
+| `BitChord/NetProxy.swift` | 페이지의 교차 출처 요청을 URLSession으로 대신 보낸다. CORS가 없고, 확장 프로그램의 declarativeNetRequest 규칙이 붙이던 Origin·Referer를 여기서 붙인다. |
+| `web/ios-bridge/src/page.ts` | 페이지 세계에 주입. `window.bitchordIOS`를 세우고 fetch·XHR을 프록시로 돌린다. |
+| `web/ios-bridge/src/bridge.ts`, `shim.ts` | 앱 전용 content world에 주입. 확장 프로그램의 요청 처리(`web/extension/lib/dispatch.ts`)를 그대로 돌리고, `browser.*` API를 네이티브(쿠키·저장소·로그인 시트)로 받친다. 페이지는 Firefox 확장·데스크톱 앱을 찾듯 window 메시지로 이걸 찾는다. |
+| `BitChord/CookieJar.swift`, `KeyValueStore.swift`, `SheetBrowser.swift`, `NativeBridge.swift` | 위 shim의 네이티브 쪽: WKHTTPCookieStore, `storage.local` JSON 파일, 로그인·Discord용 시트(`tabs`/`scripting`). |
+| `BitChord/BackgroundHold.swift` | 백그라운드에서 곡이 끝난 뒤 다음 곡을 불러올 몇 초를 번다. |
+
+재생은 iOS 전용 경로를 탑니다. WKWebView에는 Media Source Extensions가 없으므로(그리고 ManagedMediaSource는 백그라운드에서 멈추므로) 엔진이 YouTube의 AAC(itag 140) 파일을 `<audio>`에 그대로 물립니다. AVFoundation이 범위 요청으로 받아 잠금 화면·백그라운드에서도 계속 재생합니다(`web/app/src/playback/youtube/engine.ts`의 `loadPlainFile`).
+
+## 되는 것 / 안 되는 것
+
+- **됨:** 검색·앨범·아티스트·재생목록, 재생(VISIONOS 클라이언트의 AAC 128 kbps), 잠금 화면 컨트롤(WebKit Media Session), 가사, Google(YouTube Music)·Spotify 로그인, 저장한 곡은 파일 앱 › 나의 iPhone › BitChord.
+- **iOS에서 끔:** 크로스페이드·Automix(iOS는 media 요소 볼륨을 바꿀 수 없음), 뮤직비디오 화면(MSE 필요), Addons(데스크톱 전용 기능).
+- **아직 안 됨:** Listen Together(서버가 `bitchord://app` Origin의 WebSocket을 거절), "지금 듣는 중" 카운트(서버에 iOS 플랫폼이 없음).
+- **한국에서는** 로그인하지 않으면 홈 피드가 "In your area, YouTube Music is only available to Premium members."로 막혀 *Couldn't load this page*가 뜹니다. 검색·재생은 로그아웃 상태로도 됩니다. 사이드바의 *Continue with Google*로 로그인하면 홈과 보관함이 열립니다.
+- **실기기에서 아직 확인 못 한 것:** 백그라운드에서 다음 곡으로 넘어가기, 잠금 화면 컨트롤, Google 로그인 시트. 시뮬레이터 테스트(`BitChordTests`)는 CI에서 돕니다.
+
+## 설치 — Mac + Xcode (권장)
+
+필요한 것: Xcode, Node 22 이상, Apple ID(무료 계정이면 7일마다 다시 설치, 유료 개발자 계정이면 1년).
+
+1. 이 저장소를 받고 `ios` 브랜치로:
+   ```bash
+   git clone https://github.com/lpaiu-cs/BitChord.git
+   cd BitChord && git checkout ios
+   ```
+2. 웹 빌드를 앱에 넣을 자리(`ios/BitChord/Web`)에 만든다. pnpm이 없으면 npx로 받아 쓴다:
+   ```bash
+   ios/scripts/build-web.sh
+   ```
+3. `ios/BitChord.xcodeproj`를 Xcode로 연다.
+4. BitChord 타깃 › **Signing & Capabilities** › Team에서 본인 Apple ID 팀을 고른다. 번들 ID(`io.github.lpaiu-cs.bitchord`)가 이미 쓰였다고 나오면 아무 고유한 값으로 바꾼다.
+5. iPhone을 연결하고 실행(⌘R). 처음이면 iPhone에서 **설정 › 개인정보 보호 및 보안 › 개발자 모드**를 켜고, **설정 › 일반 › VPN 및 기기 관리**에서 개발자 앱을 신뢰한다.
+
+웹 쪽(`web/`)을 바꿨으면 2번을 다시 돌린 뒤 빌드한다. `project.yml`을 바꿨으면 `ios/`에서 `xcodegen`으로 프로젝트를 다시 만든다(`brew install xcodegen`).
+
+## 설치 — Windows에서 (Mac 없이)
+
+GitHub Actions의 **iOS** 워크플로가 서명하지 않은 `.ipa`를 만든다.
+
+1. 저장소의 Actions › iOS › 최근 실행 › Artifacts에서 `BitChord-unsigned-ipa`를 받는다.
+2. [Sideloadly](https://sideloadly.io/)로 iPhone에 설치한다(Apple ID로 서명). 무료 계정은 7일마다 다시 설치해야 한다.
+
+## 디버깅
+
+Mac의 Safari › 개발자용 메뉴 › (iPhone 이름) › BitChord로 페이지의 콘솔·네트워크를 볼 수 있다(`isInspectable`). 곡 로그와 테스트 곡 목록은 `/debug` 페이지에 있다. 메뉴에는 없으니 그 인스펙터 콘솔에서 `location.href = '/debug'`로 연다.
+
+## 원본 따라가기
+
+```bash
+git fetch upstream
+git merge upstream/main     # ios 브랜치에서
+ios/scripts/build-web.sh
+```
+
+iOS 쪽 변경은 `ios/`, `web/ios-bridge/`, 그리고 `web/app`의 몇 곳(`config.ios`로 갈리는 부분)에만 있다.

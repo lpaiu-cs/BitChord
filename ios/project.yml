@@ -1,0 +1,70 @@
+# The Xcode project, for XcodeGen (https://github.com/yonaskolb/XcodeGen).
+# BitChord.xcodeproj is generated from this file and committed, so Xcode
+# opens it as is; after changing this file, run `xcodegen` in ios/.
+name: BitChord
+options:
+  bundleIdPrefix: io.github.lpaiu-cs
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    MARKETING_VERSION: "1.10.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    # Your team: Xcode › BitChord target › Signing & Capabilities (see ios/README.md).
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  BitChord:
+    type: application
+    platform: iOS
+    sources:
+      - path: BitChord
+        excludes:
+          - "Web"
+          - "Web/**"
+      # The site and the injected scripts (ios/scripts/build-web.sh), copied
+      # into the app as the folder `Web`.
+      - path: BitChord/Web
+        type: folder
+        buildPhase: resources
+        optional: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.lpaiu-cs.bitchord
+        PRODUCT_NAME: BitChord
+        INFOPLIST_FILE: BitChord/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    preBuildScripts:
+      - name: Check the web build
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ ! -f "${SRCROOT}/BitChord/Web/site/index.html" ] || [ ! -f "${SRCROOT}/BitChord/Web/bitchord-bridge.js" ]; then
+            echo "error: ios/BitChord/Web is missing or incomplete. Run ios/scripts/build-web.sh first (see ios/README.md)."
+            exit 1
+          fi
+  BitChordTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: BitChordTests
+    dependencies:
+      - target: BitChord
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.lpaiu-cs.bitchord.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  BitChord:
+    build:
+      targets:
+        BitChord: all
+        BitChordTests: [test]
+    test:
+      targets:
+        - BitChordTests

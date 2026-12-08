@@ -1,4 +1,5 @@
 import { AudioLines, AudioWaveform, Gauge, ListMusic } from 'lucide-react';
+import { config } from '@/config';
 import { PageHeader } from '@/components/PageHeader';
 import { CROSSFADE_CHOICES, usePlayer } from '@/state/player';
 import { AUTOMIX_BARS } from '@/playback/automix/choices';
@@ -29,21 +30,24 @@ export default function PlaybackSettingsPage() {
             checked={autoplay}
             onChange={setAutoplay}
           />
-          <label className={settingsUi.controlRow}>
-            <span className={settingsUi.rowIcon} aria-hidden="true">
-              <AudioLines size={18} />
-            </span>
-            <span className={settingsUi.rowLabel}>Crossfade</span>
-            <Select<number | 'automix'>
-              label="Crossfade"
-              value={automix ? 'automix' : crossfadeSec}
-              options={[
-                ...CROSSFADE_CHOICES.map((seconds) => ({ value: seconds, label: seconds === 0 ? 'Off' : `${seconds} seconds` })),
-                { value: 'automix', label: 'Automix' },
-              ]}
-              onChange={(value) => (value === 'automix' ? automixWarning.turnOn() : setCrossfade(value))}
-            />
-          </label>
+          {/* iOS holds media elements at full volume, so the iOS app can't fade (state/player.ts, loadSettings). */}
+          {!config.ios && (
+            <label className={settingsUi.controlRow}>
+              <span className={settingsUi.rowIcon} aria-hidden="true">
+                <AudioLines size={18} />
+              </span>
+              <span className={settingsUi.rowLabel}>Crossfade</span>
+              <Select<number | 'automix'>
+                label="Crossfade"
+                value={automix ? 'automix' : crossfadeSec}
+                options={[
+                  ...CROSSFADE_CHOICES.map((seconds) => ({ value: seconds, label: seconds === 0 ? 'Off' : `${seconds} seconds` })),
+                  { value: 'automix', label: 'Automix' },
+                ]}
+                onChange={(value) => (value === 'automix' ? automixWarning.turnOn() : setCrossfade(value))}
+              />
+            </label>
+          )}
           {automixWarning.dialog}
           {automix && (
             <label className={settingsUi.controlRow}>

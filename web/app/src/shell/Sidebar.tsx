@@ -254,7 +254,7 @@ export function Sidebar() {
           {spotifySignedIn && <SpotifyNav onNavigate={close} />}
         </div>
         <div className="relative z-1 flex flex-col gap-2 px-3 pt-2.5 pb-4">
-          {!config.desktop && (
+          {!config.standalone && (
             <SectionNavLink to="/extension" className={item} onNavigate={close}>
               {/* Chrome's own toolbar glyph for extensions (Material "extension"). */}
               <span className={icon}>
@@ -268,9 +268,9 @@ export function Sidebar() {
               )}
             </SectionNavLink>
           )}
-          {!config.desktop && <AccountButton />}
+          {!config.standalone && <AccountButton />}
           <div className="flex items-center justify-between gap-2">
-            {config.desktop ? (
+            {config.standalone ? (
               <div className="min-w-0 flex-1">
                 <AccountButton />
               </div>

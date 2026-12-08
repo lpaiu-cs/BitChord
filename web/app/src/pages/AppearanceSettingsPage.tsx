@@ -235,7 +235,7 @@ export default function AppearanceSettingsPage() {
           </div>
         </section>
 
-        {!config.desktop && (
+        {!config.standalone && (
           <section className={`${settingsUi.group} mt-3`}>
             <div className={settingsUi.integration}>
               <span className={settingsUi.rowIcon} aria-hidden="true"><ShieldCheck size={18} /></span>

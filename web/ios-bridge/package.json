@@ -1,0 +1,18 @@
+{
+  "name": "@bitchord/ios-bridge",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The scripts the iOS app (ios/) injects into its web view: the page's network shim and the extension's work",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "devDependencies": {
+    "@bitchord/shared": "workspace:*",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.4"
+  }
+}

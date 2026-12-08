@@ -1,0 +1,134 @@
+name: iOS
+
+# BitChord for iOS (ios/): the web player in a WKWebView, with the extension's
+# work built in (web/ios-bridge). On a macOS runner it builds the site and the
+# injected scripts, generates the Xcode project from ios/project.yml, builds an
+# unsigned .ipa for sideloading (ios/README.md), and runs the smoke tests in
+# the app on a simulator.
+#
+# Artifacts (Actions → the run → Artifacts):
+#   BitChord-unsigned-ipa   install with Sideloadly or AltStore, or re-sign
+#   BitChord-xcodeproj      the generated project, to commit after project.yml changes
+#   test-results            the simulator run's log and .xcresult
+on:
+  push:
+    paths:
+      - 'ios/**'
+      - 'web/**'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'web/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: iOS · build and test
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The pnpm version comes from web/package.json's packageManager.
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Typecheck the web packages
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir app typecheck
+          pnpm --dir ios-bridge typecheck
+
+      - name: Build the site and the injected scripts
+        run: ios/scripts/build-web.sh
+        env:
+          # Optional repository variable; the script falls back to BitChord's public server.
+          VITE_PARTY_SERVER_URL: ${{ vars.VITE_PARTY_SERVER_URL }}
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -version
+
+      - name: Build the unsigned .ipa
+        working-directory: ios
+        run: |
+          set -o pipefail
+          mkdir -p ../build
+          xcodebuild build \
+            -project BitChord.xcodeproj -scheme BitChord -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath ../build/device \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            > ../build/device-build.log 2>&1 || { tail -80 ../build/device-build.log; exit 1; }
+          tail -5 ../build/device-build.log
+          rm -rf ../build/ipa && mkdir -p ../build/ipa/Payload
+          cp -R ../build/device/Build/Products/Release-iphoneos/BitChord.app ../build/ipa/Payload/
+          (cd ../build/ipa && zip -qry ../BitChord-unsigned.ipa Payload)
+          ls -la ../build/BitChord-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BitChord-unsigned-ipa
+          path: build/BitChord-unsigned.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BitChord-xcodeproj
+          path: ios/BitChord.xcodeproj
+
+      - name: Pick an iPhone simulator
+        id: simulator
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          phones = [(runtime, d) for runtime, ds in devices.items() if ".iOS-" in runtime for d in ds if d["name"].startswith("iPhone")]
+          phones.sort(key=lambda p: [int(x) for x in p[0].rsplit("iOS-", 1)[1].split("-")])
+          print(phones[-1][1]["udid"])
+          ')
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl list devices available | grep "$udid"
+
+      - name: Test in the app on the simulator
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project BitChord.xcodeproj -scheme BitChord \
+            -destination "id=${{ steps.simulator.outputs.udid }}" \
+            -derivedDataPath ../build/simulator \
+            -resultBundlePath ../build/Tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            > ../build/test.log 2>&1 || { grep -E "error|failed|passed|skipped|Track log|playing via|load failed" ../build/test.log | tail -120; exit 1; }
+          grep -E "Test Case|Executed|skipped|Track log|playing via" ../build/test.log | tail -60
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: |
+            build/test.log
+            build/device-build.log
+            build/Tests.xcresult
+          if-no-files-found: ignore

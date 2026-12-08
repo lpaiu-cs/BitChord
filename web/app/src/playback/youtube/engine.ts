@@ -187,7 +187,8 @@ export class YouTubeEngine {
   private async ensurePlayer(): Promise<shaka.Player> {
     if (this.player) return this.player;
     shaka.polyfill.installAll();
-    if (!shaka.Player.isBrowserSupported()) throw new Error('This browser can’t play YouTube streams (no Media Source Extensions)');
+    // The iOS app plays plain files (src=), which need no Media Source Extensions.
+    if (!config.ios && !shaka.Player.isBrowserSupported()) throw new Error('This browser can’t play YouTube streams (no Media Source Extensions)');
     const player = new shaka.Player();
     player.configure({
       manifest: { disableVideo: true, disableText: true, disableThumbnails: true },
@@ -732,15 +733,24 @@ export class YouTubeEngine {
     this.addonPlaying = null;
 
     const direct = hasDirectAudio(info);
-    const manifest = direct ? await this.directManifest(resolved) : await this.sabrManifest(player, resolved);
-    this.checkCurrent(generation);
     const mode = direct ? 'direct' : 'SABR';
-
-    await timed(`${client} ${mode} load`, videoId, () =>
-      player.load(`data:application/dash+xml;base64,${btoa(manifest)}`, startSec, 'application/dash+xml'),
-    );
-    this.checkCurrent(generation);
-    const selected = this.selectAudio(player);
+    let selected: { label: string; stats: Omit<StreamStats, 'mode'> };
+    if (config.ios) {
+      // The iOS app's web view has no Media Source Extensions (and WebKit's
+      // ManagedMediaSource stops fetching once the app is in the background),
+      // so it plays YouTube's AAC rendition as a plain file: AVFoundation
+      // fetches it by range itself and keeps playing on the lock screen.
+      if (!direct) throw new Error(`${client} offers SABR only, which needs Media Source Extensions`);
+      selected = await this.loadPlainFile(player, resolved, startSec, generation);
+    } else {
+      const manifest = direct ? await this.directManifest(resolved) : await this.sabrManifest(player, resolved);
+      this.checkCurrent(generation);
+      await timed(`${client} ${mode} load`, videoId, () =>
+        player.load(`data:application/dash+xml;base64,${btoa(manifest)}`, startSec, 'application/dash+xml'),
+      );
+      this.checkCurrent(generation);
+      selected = this.selectAudio(player);
+    }
     const format = `${selected.label} ${mode}`;
     if (direct) this.direct = resolved;
 
@@ -803,6 +813,39 @@ export class YouTubeEngine {
   }
 
   /**
+   * The iOS app's way to play a direct response: its best AAC rendition as a
+   * plain file on the element (Shaka's src= mode), deciphered by YouTube.js
+   * and carrying the streaming token for the BotGuard clients, as the DASH
+   * manifest's URLs would.
+   */
+  private async loadPlainFile(
+    player: shaka.Player,
+    { videoId, client, info, yt }: ResolvedPlayer,
+    startSec: number,
+    generation: number,
+  ): Promise<{ label: string; stats: Omit<StreamStats, 'mode'> }> {
+    const format = plainAudioFormat(info);
+    if (!format) throw new Error(`${client} has no AAC rendition to play as a file`);
+    const url = new URL(await format.decipher(yt.session.player));
+    const pot = usesWebPo(client) ? await botguard.mint(videoId) : undefined;
+    if (pot) url.searchParams.set('pot', pot);
+    this.checkCurrent(generation);
+    await timed(`${client} file load`, videoId, () => player.load(url.toString(), startSec, 'audio/mp4'));
+    this.checkCurrent(generation);
+    const kbps = Math.round((format.average_bitrate ?? format.bitrate) / 1000) || null;
+    return {
+      label: `${format.itag} mp4a ${kbps ?? '?'}kbps file`,
+      stats: {
+        codec: 'AAC',
+        itag: String(format.itag),
+        bitrateKbps: kbps,
+        sampleRateHz: format.audio_sample_rate ?? null,
+        channels: format.audio_channels ?? null,
+      },
+    };
+  }
+
+  /**
    * The playing track's picture, if it's a music video: its video-only
    * renditions from the same response, as a DASH manifest for a second,
    * muted player. Null for a song (YouTube's square art track), for a track
@@ -816,7 +859,9 @@ export class YouTubeEngine {
    */
   async videoStream(height: number | null = null, maxHeight: number | null = null): Promise<VideoStream | null> {
     const resolved = this.direct;
-    if (!resolved) return null;
+    // The picture is a DASH stream for a second Shaka player, which needs
+    // Media Source Extensions; the iOS app plays the song without it.
+    if (!resolved || config.ios) return null;
     const { videoId, client, info } = resolved;
     const pictures = (info.streaming_data?.adaptive_formats ?? []).filter(
       (f) => f.has_video && !f.has_audio && f.width && f.height && (f.url || f.signature_cipher || f.cipher),
@@ -1000,8 +1045,31 @@ function hasDirectAudio(info: YT.VideoInfo): boolean {
   return !!info.streaming_data?.adaptive_formats.some((f) => f.has_audio && !f.has_video && (f.url || f.signature_cipher || f.cipher));
 }
 
+/**
+ * The iOS app's plain file: the best AAC (mp4a) audio-only rendition in the
+ * original language, never a DRC (loudness-compressed) one. AVFoundation
+ * can't play YouTube's Opus, which comes in WebM.
+ */
+function plainAudioFormat(info: YT.VideoInfo) {
+  const formats = (info.streaming_data?.adaptive_formats ?? []).filter(
+    (f) =>
+      f.has_audio &&
+      !f.has_video &&
+      f.mime_type.startsWith('audio/mp4') &&
+      !f.is_drc &&
+      !/drc/i.test(f.xtags ?? '') &&
+      (f.url || f.signature_cipher || f.cipher),
+  );
+  const original = formats.filter((f) => !f.audio_track || f.audio_track.audio_is_default);
+  return (original.length ? original : formats).sort((a, b) => b.bitrate - a.bitrate)[0] ?? null;
+}
+
 /** googlevideo saying no to this client, as opposed to pacing or a network blip. */
 function isRefusal(error: shaka.util.Error): boolean {
+  // A plain file (the iOS app) fails on the element itself; Shaka only sees
+  // the media error, so a stream that stops loading counts as refused and
+  // the track moves to the next client at the same position.
+  if (config.ios && error.code === shaka.util.Error.Code.VIDEO_ERROR) return true;
   const status = error.data?.[1];
   if (error.code === shaka.util.Error.Code.BAD_HTTP_STATUS && (status === 401 || status === 403)) return true;
   // The adapter's "Server streaming error": stream protection status 3, a token is required.

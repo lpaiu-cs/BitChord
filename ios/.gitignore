@@ -1,0 +1,7 @@
+# Built by scripts/build-web.sh from web/
+BitChord/Web/
+
+# Xcode per-user state
+xcuserdata/
+*.xcuserstate
+DerivedData/

@@ -98,7 +98,7 @@ export function AppShell() {
   }, []);
 
   let banner = null;
-  if (mobile) {
+  if (mobile && !config.ios) {
     banner = (
       <Banner
         title="BitChord is better in the app."

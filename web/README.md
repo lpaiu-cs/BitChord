@@ -8,6 +8,7 @@ The web player and its companion browser extension. The plan, and the decisions 
 | `extension/` | Manifest V3 extension for Chromium and Firefox, built with WXT |
 | `shared/` | The page ↔ extension bridge contract and client, used by both |
 | `desktop/` | The site as a Windows, macOS and Linux app (Electron), with the extension's work built in. See [`desktop/README.md`](desktop/README.md) |
+| `ios-bridge/` | The scripts the iOS app (`../ios`) injects into its web view: the page's network shim, and the extension's work on a native-backed `browser`. See [`../ios/README.md`](../ios/README.md) |
 | `docs/` | `apple-music-dom.md` (the design measurements), `kira-notes.md` (how the reference YouTube web client plays), `youtube-playback.md`, `youtube-signin.md`, `queue-and-player.md`, `lyrics.md`, `spotify-and-discord.md` |
 | `fixtures/` | Real captured responses for parser tests (see its README) |
 | `scripts/` | `capture-fixtures.mjs` |

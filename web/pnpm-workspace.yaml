@@ -3,6 +3,7 @@ packages:
   - extension
   - shared
   - desktop
+  - ios-bridge
 minimumReleaseAgeExclude:
   - '@tanstack/query-core@5.104.3'
   - '@tanstack/react-query@5.104.3'

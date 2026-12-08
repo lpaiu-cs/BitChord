@@ -34,7 +34,9 @@ function installId(): string {
 
 export function startLivePresence(): () => void {
   const server = config.partyServerUrl.replace(/\/+$/, '');
-  if (!server) return () => {};
+  // The server counts android, pc and browser only, "browser" only with the
+  // web player's Origin; the iOS app is none of them, so it isn't counted.
+  if (!server || config.ios) return () => {};
   const endpoint = `${server}/api/presence`;
   const id = installId();
   // The desktop app sends its requests without an Origin, as the phone does

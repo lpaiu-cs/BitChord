@@ -1,8 +1,10 @@
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { create } from 'zustand';
+import { config } from '@/config';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
+import { holdAcrossGaps } from '@/lib/iosApp';
 import { queryClient } from '@/lib/queryClient';
 import { extendStation } from '@/playback/queue/builder';
 import {
@@ -154,7 +156,11 @@ const DEFAULT_SETTINGS: Settings = {
 
 function loadSettings(): Settings {
   try {
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>) };
+    const settings = { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>) };
+    // iOS keeps every media element at full volume, and Web Audio hears
+    // nothing from the iOS app's plain cross-origin files: neither a
+    // crossfade nor Automix can sound right there.
+    return config.ios ? { ...settings, crossfadeSec: 0, automix: false } : settings;
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -286,8 +292,11 @@ function getDecks(): Promise<Deck[]> {
       const audio = new Audio();
       audio.preload = 'auto';
       // Media from another origin is silent inside an AudioContext unless it
-      // is fetched with CORS (prompt §6, the Web Audio caveat).
-      audio.crossOrigin = 'anonymous';
+      // is fetched with CORS (prompt §6, the Web Audio caveat). The iOS app
+      // plays googlevideo files on the element itself, which answer only
+      // requests that carry no Origin; it has no Automix to feed.
+      if (!config.ios) audio.crossOrigin = 'anonymous';
+      holdAcrossGaps(audio);
       const engine = new YouTubeEngine(audio);
       const deck: Deck = { engine, audio, gain: 1 };
       engine.onFatal = (videoId, message) => {
