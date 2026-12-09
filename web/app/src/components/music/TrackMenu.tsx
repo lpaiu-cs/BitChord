@@ -201,10 +201,15 @@ function SleepTimerChoices({ onBack, onDone }: { onBack: () => void; onDone: () 
           <Plus size={13} />
         </button>
       </div>
-      <MenuSeparator />
-      <MenuItem checked={fadeOut} description="Lowers the volume over the last 30 seconds" onSelect={() => setSleepFadeOut(!fadeOut)}>
-        Fade out
-      </MenuItem>
+      {/* iOS keeps the volume for itself; a fade there would be 30 seconds of nothing, then silence. */}
+      {!config.ios && (
+        <>
+          <MenuSeparator />
+          <MenuItem checked={fadeOut} description="Lowers the volume over the last 30 seconds" onSelect={() => setSleepFadeOut(!fadeOut)}>
+            Fade out
+          </MenuItem>
+        </>
+      )}
       {running && (
         <MenuItem
           destructive

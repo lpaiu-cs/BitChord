@@ -9,9 +9,27 @@
  *
  * The headers a page can't set (Origin, Referer, User-Agent, Cookie) travel
  * as `X-Bc-*` instructions, which the native side turns into the real ones.
+ *
+ * Cookies are the app's sign-ins, so the native side attaches them, or a
+ * Cookie header, only to requests carrying the proxy key: a secret the app
+ * makes at launch and gives to the bridge's world alone
+ * (WebViewController.swift). The page's world, and anything running in it,
+ * gets the network but none of the accounts.
  */
 
 type Rule = Browser.declarativeNetRequest.Rule;
+
+/** The proxy key, in the bridge's world only; undefined in the page's. */
+function proxyKey(): string | undefined {
+  return (globalThis as { __bitchordProxyKey?: string }).__bitchordProxyKey;
+}
+
+/**
+ * Who the requests say they are when the code doesn't say: the desktop
+ * browser the web player was measured in. NetProxy.swift sends the same.
+ */
+export const DESKTOP_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36';
 
 /** The native proxy's path on the app's own origin. */
 export const NET_PATH = '/__bc/net';
@@ -36,14 +54,20 @@ export function proxyUrl(target: string): string {
   return `${location.origin}${NET_PATH}?u=${encodeURIComponent(target)}`;
 }
 
-/** The `X-Bc-*` instructions for a plan, plus the page's User-Agent if it asked for one. */
-export function controlHeaders(plan: HeaderPlan, userAgent?: string | null): Record<string, string> {
+/**
+ * The `X-Bc-*` instructions for a plan, plus the User-Agent and Cookie the
+ * code or a rule set: a web view drops both from its own requests.
+ */
+export function controlHeaders(plan: HeaderPlan, userAgent?: string | null, cookie?: string | null): Record<string, string> {
   const headers: Record<string, string> = {
     'X-Bc-Origin': plan.origin ?? '-',
     'X-Bc-Referer': plan.referer ?? '-',
     'X-Bc-Credentials': plan.credentials ? 'include' : 'omit',
   };
   if (userAgent) headers['X-Bc-UA'] = userAgent;
+  if (cookie) headers['X-Bc-Cookie'] = cookie;
+  const key = proxyKey();
+  if (key) headers['X-Bc-Key'] = key;
   return headers;
 }
 
@@ -111,10 +135,13 @@ export async function proxiedFetch(request: Request, plan: HeaderPlan, viaFetch:
     if (value === null) headers.delete(name);
     else headers.set(name, value);
   }
-  // A User-Agent the code set itself (YouTube.js does for some clients) still goes out.
+  // A User-Agent the code set itself (YouTube.js does for some clients) still
+  // goes out, and so does a Cookie a rule set (Spotify's sp_dc, spotify.ts).
   const userAgent = headers.get('user-agent');
+  const cookie = headers.get('cookie');
   headers.delete('user-agent');
-  for (const [name, value] of Object.entries(controlHeaders(plan, userAgent))) headers.set(name, value);
+  headers.delete('cookie');
+  for (const [name, value] of Object.entries(controlHeaders(plan, userAgent, cookie))) headers.set(name, value);
 
   const method = request.method.toUpperCase();
   // In memory, so WebKit hands the native side an httpBody (it doesn't for a stream or a Blob).

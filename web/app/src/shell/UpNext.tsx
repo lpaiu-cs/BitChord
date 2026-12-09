@@ -3,6 +3,7 @@ import { Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { desktop } from '@/desktop';
+import { config } from '@/config';
 import { Artwork } from '@/components/music/Artwork';
 import { formatDuration } from '@/components/music/links';
 import { autoplaySectionStart, upcomingUserQueueIndices, type QueueEntry } from '@/playback/queue/timeline';
@@ -72,9 +73,9 @@ function Row({
         <span className="truncate type-body text-secondary">{track.artists.map((a) => a.name).join(', ')}</span>
       </button>
       <div className="relative grid items-center justify-items-end">
-        <span className="type-body tabular-nums text-secondary group-hover/row:invisible group-has-[[data-open]]/row:invisible">{formatDuration(track.durationSec)}</span>
+        <span className="type-body tabular-nums text-secondary group-hover/row:invisible group-has-[[data-open]]/row:invisible pointer-coarse:invisible">{formatDuration(track.durationSec)}</span>
         <button
-          className="absolute inset-y-0 right-0 my-auto hidden size-7 place-items-center rounded-full text-key group-hover/row:grid data-open:grid"
+          className="absolute inset-y-0 right-0 my-auto hidden size-7 place-items-center rounded-full text-key group-hover/row:grid data-open:grid pointer-coarse:grid"
           aria-label={`More options for ${track.title}`}
           aria-haspopup="menu"
           data-open={anchor !== null || undefined}
@@ -169,9 +170,12 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
         >
           <InfinityIcon size={18} strokeWidth={2.2} />
         </button>
-        <button className={circleButton} aria-label="Playback options" aria-haspopup="menu" onClick={(e) => setAnchor(e.currentTarget)}>
-          <MoreHorizontal size={18} />
-        </button>
+        {/* Crossfade and Automix blend two tracks by volume, which iOS keeps for itself (state/player.ts). */}
+        {!config.ios && (
+          <button className={circleButton} aria-label="Playback options" aria-haspopup="menu" onClick={(e) => setAnchor(e.currentTarget)}>
+            <MoreHorizontal size={18} />
+          </button>
+        )}
         {anchor && (
           <Menu anchor={anchor} onClose={close} label="Playback options">
             <MenuHeader>Crossfade</MenuHeader>

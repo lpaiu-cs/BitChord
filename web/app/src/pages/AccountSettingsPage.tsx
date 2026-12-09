@@ -83,7 +83,8 @@ export default function AccountSettingsPage() {
             onChange={setShareHistory}
           />
           {/* With the account because it's a claim about the account: only a signed-in Premium session is offered the higher Opus rung. */}
-          {signedIn && (
+          {/* Not in the iOS app, which plays AAC only (Premium's rung is Opus). */}
+          {signedIn && !config.ios && (
             <Toggle
               label="YouTube Premium Audio"
               detail="I have Premium: stream the higher-quality ~256 kbps Opus instead of the standard 160 kbps. Applies from the next song."

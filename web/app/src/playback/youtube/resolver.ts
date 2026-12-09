@@ -1,4 +1,5 @@
 import type { ApiResponse, Innertube, YT } from 'youtubei.js/web';
+import { config } from '@/config';
 import { trackLog } from '../trackLog';
 import { botguard } from './botguard';
 
@@ -133,10 +134,18 @@ function clientOrder(): readonly PlayerClientName[] {
  */
 const SIGNED_ORDER: readonly PlayerClientName[] = ['YTMUSIC', 'WEB', 'VISIONOS'];
 
+/**
+ * The iOS app plays plain files (no Media Source Extensions), and of these
+ * clients only VISIONOS offers them; the web clients answer with SABR alone,
+ * so asking them would only cost a player request and a BotGuard token.
+ */
+const PLAIN_FILE_CLIENTS: ReadonlySet<PlayerClientName> = new Set(['VISIONOS']);
+
 export function clientsFor(videoId: string, signed = false): PlayerClientName[] {
   const entries = excluded.get(keyOf(videoId, signed));
   const now = Date.now();
   return (signed ? SIGNED_ORDER : clientOrder()).filter((client) => {
+    if (config.ios && !PLAIN_FILE_CLIENTS.has(client)) return false;
     const until = entries?.get(client);
     return until === undefined || until <= now;
   });
@@ -198,6 +207,25 @@ function permanentReason(status: string | undefined, reason: string | undefined,
   return null;
 }
 
+/** A player response asked for ahead of time, and when. */
+let ahead: { videoId: string; at: number; answer: Promise<ResolvedPlayer> } | null = null;
+/** Well inside the stream URLs' own lifetime (six hours). */
+const AHEAD_TTL_MS = 30 * 60_000;
+
+/**
+ * Asks for [videoId]'s player response now, for the next resolvePlayer of
+ * it to take. The iOS app does this for the track after the playing one:
+ * between two tracks in the background it has seconds before iOS suspends
+ * it, and this is one network round trip fewer in them.
+ */
+export function resolveAhead(yt: Innertube, videoId: string): void {
+  if (ahead?.videoId === videoId && Date.now() - ahead.at < AHEAD_TTL_MS) return;
+  ahead = null;
+  const answer = resolvePlayer(yt, videoId);
+  answer.catch(() => undefined);
+  ahead = { videoId, at: Date.now(), answer };
+}
+
 /**
  * Walks the clients until one answers OK. Each refusal is logged; if every
  * client refuses for a reason that is about the track, the verdict is
@@ -214,6 +242,19 @@ export async function resolvePlayer(
 ): Promise<ResolvedPlayer> {
   const known = knownVerdict(videoId, signed);
   if (known) throw new UnplayableError(known.reason, known.ageGated);
+  if (!signed && skip.size === 0 && ahead?.videoId === videoId) {
+    const taken = ahead;
+    ahead = null;
+    if (Date.now() - taken.at < AHEAD_TTL_MS) {
+      try {
+        const resolved = await taken.answer;
+        trackLog.d(`${resolved.client} answered ahead of time`, videoId);
+        return resolved;
+      } catch {
+        // Asked again below, as if it never had been.
+      }
+    }
+  }
 
   const { Utils, YT } = await import('youtubei.js/web');
   const candidates = clientsFor(videoId, signed).filter((c) => !skip.has(c)).slice(0, CLIENT_ATTEMPTS);
@@ -244,7 +285,9 @@ export async function resolvePlayer(
       excludeClient(videoId, client, `${status}: ${reason} (${ms}ms)`, signed);
     } catch (error) {
       lastReason = String(error);
-      excludeClient(videoId, client, `request failed: ${String(error)}`, signed);
+      // A request that never got an answer says nothing about the client. On
+      // iOS it's the only one, and benching it would fail the track for ten minutes.
+      if (!config.ios) excludeClient(videoId, client, `request failed: ${String(error)}`, signed);
     }
   }
 

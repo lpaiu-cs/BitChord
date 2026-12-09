@@ -49,6 +49,9 @@ final class SheetBrowser {
             self?.sheets[closed] = nil
         }
         sheets[id] = sheet
+        // Its web view exists from here on, even if presenting fails or is
+        // still animating when the extension runs a script in it (Discord).
+        sheet.loadViewIfNeeded()
         let navigation = UINavigationController(rootViewController: sheet)
         navigation.presentationController?.delegate = sheet
         var top = presenter
@@ -135,7 +138,10 @@ final class BrowserSheet: UIViewController, UIAdaptivePresentationControllerDele
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        #if DEBUG
+        // Passwords are typed here; a release build keeps Web Inspector out.
         if #available(iOS 16.4, *) { webView.isInspectable = true }
+        #endif
         view.addSubview(webView)
         self.webView = webView
         webView.load(URLRequest(url: initialURL))
@@ -158,7 +164,8 @@ final class BrowserSheet: UIViewController, UIAdaptivePresentationControllerDele
     }
 
     func run(_ source: String) async throws -> Any? {
-        try await withCheckedThrowingContinuation { continuation in
+        guard let webView, !closed else { throw BridgeError.noTab(id) }
+        return try await withCheckedThrowingContinuation { continuation in
             webView.callAsyncJavaScript(source, arguments: [:], in: nil, in: .page) { result in
                 switch result {
                 case let .success(value): continuation.resume(returning: value)
@@ -197,16 +204,63 @@ extension BrowserSheet: WKNavigationDelegate {
 }
 
 extension BrowserSheet: WKUIDelegate {
-    /// A popup (Google's account chooser, "Continue with Google") opens in the same sheet.
+    /// A popup ("Continue with Google" on Spotify's sign-in) opens over the
+    /// sheet as a window of its own, so it can answer the page that opened it
+    /// (window.opener) and close itself when it's done.
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
-            webView.load(URLRequest(url: url))
-        }
+        let popup = PopupSheet(configuration: configuration)
+        var top: UIViewController = navigationController ?? self
+        while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }
+        top.present(UINavigationController(rootViewController: popup), animated: true)
+        return popup.webView
+    }
+}
+
+/// A window a sign-in page opened (BrowserSheet's popups).
+@MainActor
+final class PopupSheet: UIViewController, WKUIDelegate {
+    let webView: WKWebView
+
+    init(configuration: WKWebViewConfiguration) {
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init(nibName: nil, bundle: nil)
+        webView.customUserAgent = SheetBrowser.safariUserAgent
+        webView.uiDelegate = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeTapped))
+        webView.frame = view.bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(webView)
+    }
+
+    @objc private func closeTapped() { dismissPopup() }
+
+    func webViewDidClose(_ webView: WKWebView) { dismissPopup() }
+
+    private func dismissPopup() {
+        navigationController?.dismiss(animated: true)
+    }
+
+    /// A popup of the popup: in place.
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url { webView.load(URLRequest(url: url)) }
         return nil
     }
 }

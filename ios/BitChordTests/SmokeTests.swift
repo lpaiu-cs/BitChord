@@ -57,6 +57,49 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(body.contains("bitchord-body-check"), "the body didn't reach the server: \(body.prefix(300))")
     }
 
+    func testOnlyTheBridgeGetsCookies() async throws {
+        let store = controller.webView.configuration.websiteDataStore.httpCookieStore
+        let cookie = HTTPCookie(properties: [.domain: "postman-echo.com", .path: "/", .name: "bc_jar", .value: "signed-in", .secure: "TRUE"])!
+        await store.setCookie(cookie)
+        defer { Task { await store.deleteCookie(cookie) } }
+
+        // A page script calls the proxy itself, past the page's fetch shim, asking
+        // for cookies and setting one, with a made-up key; it gets neither.
+        let page = try await evaluate("""
+            const response = await fetch('/__bc/net?u=' + encodeURIComponent('https://postman-echo.com/headers'), {
+              headers: { 'X-Bc-Credentials': 'include', 'X-Bc-Cookie': 'sp_dc=from-the-page', 'X-Bc-Key': 'guess' },
+            });
+            return response.status + ' ' + (await response.text());
+            """) as? String
+        guard let page else { return XCTFail("no answer") }
+        if page.hasPrefix("5") { throw XCTSkip("postman-echo.com is down: \(page.prefix(80))") }
+        XCTAssertTrue(page.hasPrefix("200 "), page)
+        XCTAssertFalse(page.contains("signed-in"), "the page's request carried the app's cookies: \(page.prefix(400))")
+        XCTAssertFalse(page.contains("from-the-page"), "the page set a Cookie: \(page.prefix(400))")
+
+        // The bridge's signed-in request gets the jar; a session rule's Cookie (Spotify's sp_dc) goes out as set.
+        let bridge = try await evaluate("""
+            const jar = await (await fetch('https://postman-echo.com/headers', { credentials: 'include' })).text();
+            await browser.declarativeNetRequest.updateSessionRules({
+              removeRuleIds: [9901],
+              addRules: [{ id: 9901, priority: 1, condition: { urlFilter: '||postman-echo.com/headers' },
+                action: { type: 'modifyHeaders', requestHeaders: [{ header: 'Cookie', operation: 'set', value: 'sp_dc=from-a-rule' }] } }],
+            });
+            const rule = await (await fetch('https://postman-echo.com/headers', { credentials: 'omit' })).text();
+            await browser.declarativeNetRequest.updateSessionRules({ removeRuleIds: [9901] });
+            return jar + '\\n' + rule;
+            """, in: controller.bridgeWorld) as? String
+        XCTAssertTrue(bridge?.contains("signed-in") == true, "the bridge's signed-in request had no cookies: \(bridge?.prefix(400) ?? "no answer")")
+        XCTAssertTrue(bridge?.contains("sp_dc=from-a-rule") == true, "the rule's Cookie didn't go out: \(bridge?.prefix(600) ?? "no answer")")
+    }
+
+    func testTheProxyIsNeverAPage() async throws {
+        _ = try await evaluate("location.href = '/__bc/net?u=' + encodeURIComponent('https://example.com/'); return true")
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        let path = try await evaluate("return location.pathname") as? String
+        XCTAssertNotEqual(path, "/__bc/net", "a proxied page opened at the app's origin")
+    }
+
     func testProxyReachesInnerTube() async throws {
         let answer = try await evaluate("""
             const response = await fetch('https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false', {
@@ -90,6 +133,7 @@ final class SmokeTests: XCTestCase {
         print("Track log:\n\(log)")
         if log.contains("playing via") {
             XCTAssertTrue(log.contains("file direct"), "played, but not as the iOS plain file:\n\(log)")
+            XCTAssertFalse(log.contains("autoplay was blocked"), "loaded, but WebKit wouldn't start it:\n\(log)")
             return
         }
         if log.range(of: "not a bot|LOGIN_REQUIRED|confirm you", options: .regularExpression) != nil {
@@ -111,13 +155,14 @@ final class SmokeTests: XCTestCase {
             }
             try await Task.sleep(nanoseconds: 200_000_000)
         }
-        throw XCTSkip("The app's window never appeared")
+        XCTFail("The app's window never appeared")
+        throw CancellationError()
     }
 
-    /// Runs a function body in the page's world and returns its result.
-    private func evaluate(_ body: String) async throws -> Any? {
+    /// Runs a function body in the page's world (or [world]) and returns its result.
+    private func evaluate(_ body: String, in world: WKContentWorld = .page) async throws -> Any? {
         try await withCheckedThrowingContinuation { continuation in
-            controller.webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { result in
+            controller.webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: world) { result in
                 switch result {
                 case let .success(value): continuation.resume(returning: value)
                 case let .failure(error): continuation.resume(throwing: error)

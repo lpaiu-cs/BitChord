@@ -12,9 +12,11 @@ import { isMobileBrowser } from '@/lib/platform';
 import { useUi } from '@/state/ui';
 import { startConfigSync } from '@/desktopConfigSync';
 import { useDesktopPlaybackSync } from '@/desktopPlaybackSync';
+import { useIosPlaybackSync } from '@/iosPlaybackSync';
 import { useKeyboardShortcuts } from './useKeyboardShortcuts';
 import { Banner, bannerButtonClass } from './Banner';
 import { MobileTopBar } from './MobileTopBar';
+import { MobilePlayerBar } from './MobilePlayerBar';
 import { PlayerBar } from './PlayerBar';
 import { SidePanel } from './SidePanel';
 import { Sidebar } from './Sidebar';
@@ -57,6 +59,7 @@ export function AppShell() {
   useEffect(() => startConfigSync(), []);
   // Desktop app: persist & restore last played track + timestamp (local or YouTube account).
   useDesktopPlaybackSync();
+  useIosPlaybackSync();
   const extension = useExtension();
   const bannerDismissed = useUi((s) => s.installBannerDismissed);
   const dismissBanner = useUi((s) => s.dismissInstallBanner);
@@ -165,6 +168,7 @@ export function AppShell() {
           <SidePanel />
         </div>
         <PlayerBar />
+        {config.ios && <MobilePlayerBar />}
       </div>
       {banner}
 <FullScreenHost />

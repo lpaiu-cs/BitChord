@@ -1,3 +1,4 @@
+import { config } from '@/config';
 import { botguard } from '@/playback/youtube/botguard';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { getInnertube, getSignedInnertube } from '@/playback/youtube/innertube';
@@ -88,7 +89,9 @@ async function resolveAudioUrl(
   );
   const pick = (mime: string) =>
     audio.filter((f) => f.mime_type.startsWith(mime)).sort((a, b) => b.bitrate - a.bitrate)[0];
-  const format = (itag !== undefined ? audio.find((f) => f.itag === itag) : undefined) ?? pick('audio/webm') ?? pick('audio/mp4');
+  // The iOS app saves AAC (.m4a): Files and Music on an iPhone can't play WebM.
+  const [first, second] = config.ios ? ['audio/mp4', 'audio/webm'] : ['audio/webm', 'audio/mp4'];
+  const format = (itag !== undefined ? audio.find((f) => f.itag === itag) : undefined) ?? pick(first) ?? pick(second);
   if (!format) throw new Error('no direct audio URL (SABR only)');
   if (itag !== undefined && format.itag !== itag) throw new Error('the format changed between requests');
 

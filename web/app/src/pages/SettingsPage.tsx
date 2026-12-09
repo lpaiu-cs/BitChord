@@ -89,14 +89,15 @@ export default function SettingsPage() {
         </div>
 
         {/* Accounts */}
-        {(accountMatch || match('Listen Together')) && (
+        {(accountMatch || (match('Listen Together') && !config.ios)) && (
           <>
             <h2 className={settingsUi.sectionHeaderFirst}>Accounts</h2>
             <Card>
               {accountMatch && (
                 <LinkRow to="/settings/account" icon={<User size={20} />} title="Account & Integrations" value="YouTube Music, Spotify, Discord and more" />
               )}
-              {match('Listen Together') && (
+              {/* Not in the iOS app: the party server only lets browsers in from BitChord's own site. */}
+              {match('Listen Together') && !config.ios && (
                 <LinkRow to="/settings/listen-together" icon={<Users size={20} />} title="Listen Together" value={party.code ? `In party ${party.code}` : 'Listen in sync with friends'} />
               )}
             </Card>

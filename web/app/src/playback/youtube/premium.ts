@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
+import { config } from '@/config';
 
 /**
  * AppSettings.youtubePremiumAudio: the listener's word that their YouTube
@@ -29,5 +30,7 @@ export const useYoutubePremium = create<PremiumState>()((set) => ({
 
 /** Whether a YouTube resolve should start signed in for Premium's Opus: the setting is on and there's a session to use. */
 export function premiumRouteActive(): boolean {
+  // Premium audio is Opus (itag 774), which the iOS app can't play.
+  if (config.ios) return false;
   return useYoutubePremium.getState().enabled && ytAuthSnapshot().signedIn;
 }

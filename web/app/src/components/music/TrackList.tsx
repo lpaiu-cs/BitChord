@@ -11,6 +11,7 @@ import { playList, playTrack, type ListContext } from './play';
 import { isTrackRowCurrent } from './nowPlayingMatch';
 import { PlayingIndicator } from './PlayingIndicator';
 import { TrackMenu } from './TrackMenu';
+import { isCoarsePointer } from '@/lib/platform';
 
 type Variant = 'album' | 'playlist';
 
@@ -116,6 +117,10 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
       data-unavailable={unavailable}
       title={unavailable === 'matching' ? 'Looking for this on YouTube Music…' : unavailable === 'missing' ? 'Not found on YouTube Music' : undefined}
       onDoubleClick={onPlay}
+      // A tap on a touch screen, where a double tap zooms instead; links and buttons in the row keep their own.
+      onClick={(e) => {
+        if (isCoarsePointer() && !(e.target as Element).closest('a, button')) onPlay();
+      }}
     >
       <div className={`${cell} gap-3`}>
         <div className={`relative grid w-10 shrink-0 place-items-center${variant === 'playlist' ? ' ms-[7px]' : ''}`}>
@@ -157,8 +162,9 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
             <span className="truncate type-body text-primary">{track.title}</span>
             {track.explicit && <ExplicitBadge />}
           </div>
-          {variant === 'album' && track.artists.length > 0 && (
-            <div className="truncate type-callout">
+          {(variant === 'album' || variant === 'playlist') && track.artists.length > 0 && (
+            // A playlist's Artist column goes below 768px; its artists move under the title there.
+            <div className={`truncate type-callout${variant === 'playlist' ? ' md:hidden' : ''}`}>
               <Artists artists={track.artists} />
             </div>
           )}
@@ -187,14 +193,14 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
       )}
       <div className={`${cell} ${time[variant]} ${dimmed}`}>
         {/* The ⋯ button (TrackMenu) takes the time's place on hover, as Apple's rows do. */}
-        <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible'}>
+        <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible pointer-coarse:invisible'}>
           {unavailable === 'missing' ? 'Not found' : formatDuration(track.durationSec)}
         </span>
         {!unavailable && (
           <TrackMenu
             track={track}
             source={source}
-            className="absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid"
+            className="absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid pointer-coarse:grid"
           />
         )}
       </div>

@@ -18,14 +18,21 @@ final class WebViewController: UIViewController {
 
     /// The extension's world: the page can't see its globals, cookies or storage.
     let bridgeWorld = WKContentWorld.world(name: "BitChordBridge")
+    /// Made at launch and given to the bridge's world alone: the native proxy
+    /// attaches the app's cookies only to requests that carry it (NetProxy.swift).
+    private let proxyKey = UUID().uuidString + UUID().uuidString
 
     private(set) var webView: WKWebView!
     let cookieJar = CookieJar()
     let store = KeyValueStore()
     let hold = BackgroundHold()
+    let network = NetworkWatch()
     private(set) lazy var sheets = SheetBrowser(presenter: self, cookieJar: cookieJar)
     private var themeObservation: NSKeyValueObservation?
     private var schemeHandler: AppSchemeHandler?
+    /// The page to load again once the app is back on screen, after WebKit
+    /// ended the page's process while it was in the background.
+    private var reloadOnForeground: URL?
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         view.backgroundColor?.isDark == false ? .darkContent : .lightContent
@@ -37,7 +44,7 @@ final class WebViewController: UIViewController {
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
-        let handler = AppSchemeHandler(proxy: NetProxy(cookieJar: cookieJar))
+        let handler = AppSchemeHandler(proxy: NetProxy(cookieJar: cookieJar, key: proxyKey))
         schemeHandler = handler
         configuration.setURLSchemeHandler(handler, forURLScheme: Self.scheme)
         configuration.allowsInlineMediaPlayback = true
@@ -50,7 +57,8 @@ final class WebViewController: UIViewController {
             content.addUserScript(WKUserScript(source: page, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         }
         if let bridge = Self.bundledScript("bitchord-bridge") {
-            content.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: bridgeWorld))
+            let source = "globalThis.__bitchordProxyKey = \"\(proxyKey)\";\n" + bridge
+            content.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: bridgeWorld))
         }
         content.addScriptMessageHandler(BridgeHandler(controller: self), contentWorld: bridgeWorld, name: "bitchord")
         content.addScriptMessageHandler(PageHandler(controller: self), contentWorld: .page, name: "bitchordPage")
@@ -61,6 +69,8 @@ final class WebViewController: UIViewController {
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         webView.allowsBackForwardNavigationGestures = true
+        // A long press on a link would open a web preview of the app's own pages.
+        webView.allowsLinkPreview = false
         webView.navigationDelegate = self
         webView.uiDelegate = self
         if #available(iOS 16.4, *) {
@@ -87,6 +97,9 @@ final class WebViewController: UIViewController {
 
         cookieJar.onChange = { [weak self] in self?.emitToBridge("cookies.changed") }
         cookieJar.startObserving()
+        network.onChange = { [weak self] in self?.emitToPage("network.changed", data: self?.network.state) }
+        network.start()
+        NotificationCenter.default.addObserver(self, selector: #selector(cameToForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
 
         webView.load(URLRequest(url: Self.startURL))
     }
@@ -103,6 +116,15 @@ final class WebViewController: UIViewController {
 
     /// A push to the bridge's world (native.ts, `onNative`).
     func emitToBridge(_ name: String, data: Any? = nil) {
+        emit(name, data: data, in: bridgeWorld)
+    }
+
+    /// A push to the page's world (page.ts, through native.ts's `onNative`).
+    func emitToPage(_ name: String, data: Any? = nil) {
+        emit(name, data: data, in: .page)
+    }
+
+    private func emit(_ name: String, data: Any?, in world: WKContentWorld) {
         guard let webView else { return }
         let payload: String
         if let data, JSONSerialization.isValidJSONObject(data),
@@ -114,7 +136,13 @@ final class WebViewController: UIViewController {
         }
         let quotedName = (try? String(data: JSONSerialization.data(withJSONObject: [name]), encoding: .utf8)) ?? "[\"\"]"
         let script = "window.__bitchordNative && window.__bitchordNative(\(quotedName)[0], \(payload));"
-        webView.evaluateJavaScript(script, in: nil, in: bridgeWorld) { _ in }
+        webView.evaluateJavaScript(script, in: nil, in: world) { _ in }
+    }
+
+    @objc private func cameToForeground() {
+        guard let url = reloadOnForeground else { return }
+        reloadOnForeground = nil
+        webView.load(URLRequest(url: url))
     }
 
     /// A link that leaves the app: sign-ins open in a sheet that shares the
@@ -142,6 +170,11 @@ extension WebViewController: WKNavigationDelegate {
             return decisionHandler(.download)
         }
         let scheme = url.scheme?.lowercased() ?? ""
+        // The proxy answers requests, never as a page or frame: a remote page
+        // shown at the app's own origin could use everything the app can.
+        if scheme == Self.scheme && url.path.hasPrefix(AppSchemeHandler.netPath) {
+            return decisionHandler(.cancel)
+        }
         if scheme == Self.scheme || scheme == "about" || scheme == "blob" || scheme == "data" {
             return decisionHandler(.allow)
         }
@@ -170,9 +203,17 @@ extension WebViewController: WKNavigationDelegate {
     }
 
     /// WebKit ended the page's process (memory pressure, usually in the
-    /// background): load the app again rather than show a blank screen.
+    /// background). The page it was on loads again, with the queue it keeps
+    /// (web/app/src/iosPlaybackSync.ts); in the background, only once the app
+    /// is back on screen, rather than start a page iOS would end again.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        webView.load(URLRequest(url: Self.startURL))
+        var url = Self.startURL
+        if let last = webView.url, last.scheme == Self.scheme, !last.path.hasPrefix(AppSchemeHandler.netPath) { url = last }
+        if UIApplication.shared.applicationState == .background {
+            reloadOnForeground = url
+        } else {
+            webView.load(URLRequest(url: url))
+        }
     }
 }
 
@@ -186,8 +227,7 @@ extension WebViewController: WKDownloadDelegate {
         completionHandler: @escaping (URL?) -> Void
     ) {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let safeName = suggestedFilename.replacingOccurrences(of: "/", with: "-")
-        var target = documents.appendingPathComponent(safeName)
+        var target = documents.appendingPathComponent(Self.fileName(from: suggestedFilename))
         let base = target.deletingPathExtension().lastPathComponent
         let ext = target.pathExtension
         var n = 2
@@ -198,8 +238,33 @@ extension WebViewController: WKDownloadDelegate {
         completionHandler(target)
     }
 
+    func downloadDidFinish(_ download: WKDownload) {
+        reportDownload(ok: true)
+    }
+
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         NSLog("BitChord: a download failed: \(error)")
+        reportDownload(ok: false)
+    }
+
+    /// playback/download.ts waits for this to say whether the song was saved.
+    private func reportDownload(ok: Bool) {
+        let script = "window.dispatchEvent(new CustomEvent('bitchord:download', { detail: { ok: \(ok) } }))"
+        webView.evaluateJavaScript(script, in: nil, in: .page) { _ in }
+    }
+
+    /// A name Files will take: no path separators or control characters, not
+    /// hidden, and short enough for the file system (255 bytes) with its extension.
+    static func fileName(from suggested: String) -> String {
+        let unsafe = CharacterSet(charactersIn: #"/\:"#).union(.controlCharacters).union(.newlines)
+        var name = suggested.components(separatedBy: unsafe).joined(separator: "-").trimmingCharacters(in: .whitespaces)
+        while name.hasPrefix(".") { name.removeFirst() }
+        if name.isEmpty { name = "BitChord download" }
+        let ext = (name as NSString).pathExtension
+        var base = (name as NSString).deletingPathExtension
+        let budget = 240 - (ext.isEmpty ? 0 : ext.utf8.count + 1)
+        while base.utf8.count > budget { base.removeLast() }
+        return ext.isEmpty ? base : "\(base).\(ext)"
     }
 }
 
@@ -224,7 +289,7 @@ extension WebViewController: WKUIDelegate {
     ) {
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
-        present(alert, animated: true)
+        if !presentOnTop(alert) { completionHandler() }
     }
 
     func webView(
@@ -236,7 +301,22 @@ extension WebViewController: WKUIDelegate {
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
         alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
-        present(alert, animated: true)
+        if !presentOnTop(alert) { completionHandler(false) }
+    }
+
+    /// Over whatever is on screen (a sign-in sheet, say), where WebKit's
+    /// answer is waited for: an alert nobody can see would never answer, and
+    /// WebKit ends the app when a page's alert goes unanswered.
+    private func presentOnTop(_ alert: UIAlertController) -> Bool {
+        guard viewIfLoaded?.window != nil else { return false }
+        var top: UIViewController = self
+        while let presented = top.presentedViewController {
+            if presented.isBeingDismissed { return false }
+            top = presented
+        }
+        if top is UIAlertController { return false }
+        top.present(alert, animated: true)
+        return true
     }
 }
 

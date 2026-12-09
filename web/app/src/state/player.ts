@@ -141,6 +141,8 @@ interface PlayerState extends Settings {
 // ---- Settings, kept across visits ---------------------------------------------------
 
 const SETTINGS_KEY = 'bitchord:player';
+/** The iOS app: how far past YouTube's length for a track it may play before it counts as ended. */
+const OVERRUN_SEC = 5;
 const DEFAULT_SETTINGS: Settings = {
   shuffle: false,
   repeat: 'off',
@@ -925,12 +927,15 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   setCrossfade(crossfadeSec) {
+    // iOS keeps the volume for itself, and a crossfade is two volumes (loadSettings).
+    if (config.ios) crossfadeSec = 0;
     set({ crossfadeSec, automix: false });
     saveSettings(get());
     syncAutomix();
   },
 
   setAutomix(automix) {
+    if (config.ios) automix = false;
     set({ automix, automixState: automix ? get().automixState : null });
     saveSettings(get());
     syncAutomix();
@@ -1113,8 +1118,23 @@ function afterTrackStarted() {
       index: index - [...played].filter((i) => i < index).length,
     });
   }
-  void refillAutoplay();
+  prepareNextStream();
+  void refillAutoplay().then(prepareNextStream, () => undefined);
   warmNextAddonSearch();
+}
+
+/**
+ * The iOS app: the next track's player response, asked for while this one
+ * plays (YouTubeEngine.prepare), so the switch in the background has one
+ * round trip fewer to make before iOS suspends the app.
+ */
+function prepareNextStream() {
+  if (!config.ios || !decks) return;
+  const { queue, index, repeat } = usePlayer.getState();
+  if (repeat === 'one') return;
+  const next = queue[index + 1] ?? (repeat === 'all' ? queue[0] : undefined);
+  if (!next || next === queue[index]) return;
+  void decks[active]!.engine.prepare(next.track.videoId).catch(() => undefined);
 }
 
 /** Asks the addons about the next track ahead of time, so it starts without waiting on their search. */
@@ -1390,10 +1410,13 @@ async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: numb
   fade = { token, frame: 0, pending: true };
   back.gain = 0;
   applyVolumes();
+  // iOS ignores a page's volume, so a fade would be both cuts at full volume
+  // for as long as the other one loads: it loads paused and takes over at once.
+  const cut = config.ios;
   let track: LoadedTrack;
   try {
     // A music video is heard for its own audio, so no addon stands in for it.
-    track = await back.engine.load(target.videoId, { startSec, autoplay: wasPlaying, meta: metaOf(target), isVideo: targetIsVideo });
+    track = await back.engine.load(target.videoId, { startSec, autoplay: wasPlaying && !cut, meta: metaOf(target), isVideo: targetIsVideo });
   } catch (error) {
     if (fade?.token === token) {
       fade = null;
@@ -1431,6 +1454,11 @@ async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: numb
     applyVolumes();
   };
   if (!wasPlaying) return finish();
+  if (cut) {
+    from.audio.pause();
+    void to.audio.play().catch((error: unknown) => trackLog.w(`play() refused: ${String(error)}`, target.videoId));
+    return finish();
+  }
   const started = performance.now();
   const step = () => {
     if (!fade || fade.token !== token) return;
@@ -1665,6 +1693,15 @@ function bindElement(deck: Deck, n: number) {
     if (!inFront()) return;
     maybeCrossfade();
     ensureAutoplay();
+    // The iOS app plays YouTube's DASH-shaped AAC file through AVFoundation,
+    // which may read its length wrong and play on in silence past the end, so
+    // `ended` comes late or never. Well past the length YouTube gave, it ends.
+    const known = usePlayer.getState().nowPlaying?.durationSec ?? 0;
+    if (config.ios && known > 0 && !element.ended && !element.paused && element.currentTime > known + OVERRUN_SEC) {
+      trackLog.w(`played ${Math.round(element.currentTime - known)}s past the track's ${known}s; ending it`);
+      element.pause();
+      element.dispatchEvent(new Event('ended'));
+    }
   });
   for (const event of ['durationchange', 'ratechange', 'seeked'] as const) {
     element.addEventListener(event, () => {
@@ -1716,8 +1753,11 @@ function updateMediaSession(track: NowPlaying | null) {
   handle('seekto', (details) => {
     if (details.seekTime !== undefined) player().seek(details.seekTime);
   });
-  handle('seekbackward', (details) => player().seek((getAudio()?.currentTime ?? 0) - (details.seekOffset ?? 10)));
-  handle('seekforward', (details) => player().seek((getAudio()?.currentTime ?? 0) + (details.seekOffset ?? 10)));
+  // iOS shows ±10 s buttons in place of previous/next when these are set; a music player wants the tracks.
+  if (!config.ios) {
+    handle('seekbackward', (details) => player().seek((getAudio()?.currentTime ?? 0) - (details.seekOffset ?? 10)));
+    handle('seekforward', (details) => player().seek((getAudio()?.currentTime ?? 0) + (details.seekOffset ?? 10)));
+  }
   handle('previoustrack', () => player().previous());
   handle('nexttrack', () => player().next());
 }

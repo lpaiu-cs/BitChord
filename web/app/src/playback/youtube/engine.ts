@@ -33,6 +33,7 @@ import {
   usesWebPo,
   excludeClient,
   playerRequest,
+  resolveAhead,
   resolvePlayer,
   UnplayableError,
   type PlayerClientName,
@@ -227,6 +228,17 @@ export class YouTubeEngine {
     return player;
   }
 
+  /**
+   * The iOS app: asks for [videoId]'s player response now, for when it's
+   * next (resolver.resolveAhead). Anonymous only; a signed-in or addon track
+   * asks when it starts, as before.
+   */
+  async prepare(videoId: string): Promise<void> {
+    if (!config.ios || isAddonKey(videoId) || premiumRouteActive()) return;
+    this.yt ??= await getInnertube();
+    resolveAhead(this.yt, videoId);
+  }
+
   /** Pays the cold costs before the first tap (InnerTubeXResolver.warm): the session, the player script, BotGuard. */
   async warm(): Promise<void> {
     this.yt ??= await getInnertube();
@@ -342,7 +354,9 @@ export class YouTubeEngine {
           if (error instanceof SupersededError) throw error;
           lastError = error;
           skip.add(resolved.client);
-          excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
+          // On iOS there is no other client to move to, and a slow network
+          // isn't the client's fault: the next play asks it again.
+          if (!config.ios) excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
           if (premiumRoute && attempt === CLIENT_ATTEMPTS - 1) {
             leavePremiumRoute(describe(error));
             attempt = -1;
@@ -763,7 +777,10 @@ export class YouTubeEngine {
         } else throw error;
       });
     }
-    await this.firstAudio(generation);
+    // iOS WebKit buffers past the metadata only once asked to play, so a
+    // track loaded paused (the sleep timer's "after this song") would never
+    // reach canplay and fail after the timeout.
+    await this.firstAudio(generation, config.ios && !autoplay);
 
     const basic = info.basic_info;
     return {
@@ -968,22 +985,23 @@ export class YouTubeEngine {
       : { label: 'unknown', stats: { codec: null, itag: null, bitrateKbps: null, sampleRateHz: null, channels: null } };
   }
 
-  /** Resolves once the element has data to play, or rejects after the timeout. */
-  private firstAudio(generation: number): Promise<void> {
+  /** Resolves once the element has data to play (or only its metadata, with [metadataOnly]), or rejects after the timeout. */
+  private firstAudio(generation: number, metadataOnly = false): Promise<void> {
     const audio = this.audio;
-    if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return Promise.resolve();
+    const event = metadataOnly ? 'loadedmetadata' : 'canplay';
+    if (audio.readyState >= (metadataOnly ? HTMLMediaElement.HAVE_METADATA : HTMLMediaElement.HAVE_FUTURE_DATA)) return Promise.resolve();
     return new Promise((resolve, reject) => {
       const done = () => {
         clearTimeout(timer);
-        audio.removeEventListener('canplay', done);
+        audio.removeEventListener(event, done);
         if (generation !== this.generation) reject(new SupersededError('Replaced by a newer load'));
         else resolve();
       };
       const timer = setTimeout(() => {
-        audio.removeEventListener('canplay', done);
+        audio.removeEventListener(event, done);
         reject(new Error(`no audio within ${FIRST_AUDIO_TIMEOUT_MS / 1000}s`));
       }, FIRST_AUDIO_TIMEOUT_MS);
-      audio.addEventListener('canplay', done);
+      audio.addEventListener(event, done);
     });
   }
 
@@ -997,6 +1015,7 @@ export class YouTubeEngine {
     if (this.addonPlaying) return this.recoverAddon(error);
     const current = this.current;
     const line = `Shaka error ${error.code} (severity ${error.severity}): ${describe(error)}`;
+    if (config.ios && error.code === shaka.util.Error.Code.VIDEO_ERROR) return this.recoverPlainFile(line);
     if (!isRefusal(error)) {
       trackLog.d(line, current?.videoId ?? null);
       return;
@@ -1014,6 +1033,46 @@ export class YouTubeEngine {
         if (failure instanceof SupersededError) return;
         void this.stop();
         this.onFatal(current.videoId, describe(failure), failure instanceof UnplayableError);
+      });
+  }
+
+  /** When the iOS plain file last failed, per track: a few fresh URLs, not endless ones. */
+  private plainFileFailures: { videoId: string; at: number[] } | null = null;
+
+  /**
+   * The iOS app's plain file failed on the element: the URL expired (a long
+   * pause), went with the address it was bound to (Wi-Fi to cellular), or
+   * the connection dropped. Not a refusal, and there is no other client to
+   * move to, so the same client is asked for a fresh URL and the track picks
+   * up where it stopped, once the network is back.
+   */
+  private recoverPlainFile(line: string) {
+    const current = this.current;
+    trackLog.w(line, current?.videoId ?? null);
+    if (this.loading || !current) return;
+    this.current = null;
+    const now = Date.now();
+    const recent = this.plainFileFailures?.videoId === current.videoId ? this.plainFileFailures.at.filter((t) => now - t < PLAIN_FILE_RETRY_WINDOW_MS) : [];
+    recent.push(now);
+    this.plainFileFailures = { videoId: current.videoId, at: recent };
+    const fail = (why: string) => {
+      void this.stop();
+      this.onFatal(current.videoId, why, false);
+    };
+    if (recent.length > PLAIN_FILE_RETRIES) return fail(`the stream kept failing: ${line}`);
+    const resumeAt = this.audio.currentTime;
+    const wasPlaying = !this.audio.paused;
+    const generation = this.generation;
+    trackLog.i(`asking for a fresh stream URL (${recent.length} of ${PLAIN_FILE_RETRIES})`, current.videoId);
+    void untilOnline(ONLINE_WAIT_MS)
+      .then(() => {
+        if (generation !== this.generation) throw new SupersededError('Replaced by a newer load');
+        return this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying });
+      })
+      .then((track) => this.onRecovered(track))
+      .catch((failure: unknown) => {
+        if (failure instanceof SupersededError) return;
+        fail(describe(failure));
       });
   }
 
@@ -1066,10 +1125,6 @@ function plainAudioFormat(info: YT.VideoInfo) {
 
 /** googlevideo saying no to this client, as opposed to pacing or a network blip. */
 function isRefusal(error: shaka.util.Error): boolean {
-  // A plain file (the iOS app) fails on the element itself; Shaka only sees
-  // the media error, so a stream that stops loading counts as refused and
-  // the track moves to the next client at the same position.
-  if (config.ios && error.code === shaka.util.Error.Code.VIDEO_ERROR) return true;
   const status = error.data?.[1];
   if (error.code === shaka.util.Error.Code.BAD_HTTP_STATUS && (status === 401 || status === 403)) return true;
   // The adapter's "Server streaming error": stream protection status 3, a token is required.
@@ -1077,6 +1132,26 @@ function isRefusal(error: shaka.util.Error): boolean {
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** The iOS plain file: fresh URLs per track within the window below, before the track counts as failed. */
+const PLAIN_FILE_RETRIES = 3;
+const PLAIN_FILE_RETRY_WINDOW_MS = 2 * 60_000;
+/** How long a failed stream waits for the network to come back before asking again anyway. */
+const ONLINE_WAIT_MS = 30_000;
+
+/** Resolves when the device is online, or after [ms] regardless. */
+function untilOnline(ms: number): Promise<void> {
+  if (navigator.onLine) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      removeEventListener('online', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    addEventListener('online', done);
+  });
+}
 
 function describe(error: unknown): string {
   if (error instanceof shaka.util.Error) {

@@ -110,6 +110,8 @@ final class PageHandler: NSObject, WKScriptMessageHandlerWithReply {
             case "release":
                 controller?.hold.release()
                 replyHandler(NSNull(), nil)
+            case "network":
+                replyHandler(controller?.network.state ?? [:], nil)
             default:
                 replyHandler(nil, BridgeError.unknown(method).localizedDescription)
             }

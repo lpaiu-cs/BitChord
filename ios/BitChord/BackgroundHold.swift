@@ -13,7 +13,9 @@ final class BackgroundHold {
     func hold(seconds: Double) {
         if task == .invalid {
             task = UIApplication.shared.beginBackgroundTask(withName: "BitChord next track") { [weak self] in
-                Task { @MainActor in self?.release() }
+                // iOS's time is up. The task has to end before this returns, or
+                // iOS ends the app; the handler is called on the main thread.
+                MainActor.assumeIsolated { self?.release() }
             }
         }
         timer?.invalidate()

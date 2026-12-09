@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { VolumeIcon } from '@/components/icons/Transport';
+import { config } from '@/config';
 import { usePlayer } from '@/state/player';
 import { nextVolumeFromWheel } from './wheelVolume';
 
@@ -66,7 +67,12 @@ function useVolumeWheel(onStep: () => void) {
   return ref;
 }
 
-export function VolumeControl({ open, onOpen, className, iconSize = 20 }: VolumeControlProps) {
+/** Not in the iOS app: iOS ignores a page's volume (the side buttons set it), so the control would do nothing. */
+export function VolumeControl(props: VolumeControlProps) {
+  return config.ios ? null : <PageVolumeControl {...props} />;
+}
+
+function PageVolumeControl({ open, onOpen, className, iconSize = 20 }: VolumeControlProps) {
   const volume = usePlayer((s) => s.volume);
   const muted = usePlayer((s) => s.muted);
   const setVolume = usePlayer((s) => s.setVolume);

@@ -14,7 +14,7 @@
  * - permissions: always granted; an app has no per-host prompt.
  */
 import { callNative, onNative } from './native';
-import { isProxyable, planFor, proxiedFetch } from './net';
+import { DESKTOP_USER_AGENT, isProxyable, planFor, proxiedFetch } from './net';
 
 type Rule = Browser.declarativeNetRequest.Rule;
 type Cookie = Browser.cookies.Cookie;
@@ -99,32 +99,46 @@ const cookieListeners = new Set<CookieListener>();
 const cookieKey = (c: Cookie) => `${c.domain}|${c.path}|${c.name}`;
 let cookieSnapshot: Map<string, Cookie> | null = null;
 let cookieRead: Promise<void> | null = null;
+/** A change came in while a reading was under way, which may have missed it. */
+let cookiesDirty = false;
 
 /**
  * WKHTTPCookieStore only says that something changed, so the store is read
  * again and compared with the last reading: one event per cookie that
- * appeared, changed or went, as `cookies.onChanged` would give.
+ * appeared, changed or went, as `cookies.onChanged` would give. A change
+ * during a reading gets a reading of its own once that one is done.
  */
 function rereadCookies(): Promise<void> {
-  cookieRead ??= (async () => {
+  if (cookieRead) {
+    cookiesDirty = true;
+    return cookieRead;
+  }
+  cookieRead = (async () => {
     try {
-      const next = new Map((await cookiesFor({})).map((c) => [cookieKey(c), c]));
-      const previous = cookieSnapshot;
-      cookieSnapshot = next;
-      if (!previous) return;
-      const emit = (info: CookieChange) => {
-        for (const listener of cookieListeners) listener(info);
-      };
-      for (const [key, cookie] of next) {
-        const before = previous.get(key);
-        if (!before || before.value !== cookie.value) emit({ cookie, removed: false, cause: 'explicit' });
-      }
-      for (const [key, cookie] of previous) if (!next.has(key)) emit({ cookie, removed: true, cause: 'explicit' });
+      do {
+        cookiesDirty = false;
+        await readCookiesOnce();
+      } while (cookiesDirty);
     } finally {
       cookieRead = null;
     }
   })();
   return cookieRead;
+}
+
+async function readCookiesOnce(): Promise<void> {
+  const next = new Map((await cookiesFor({})).map((c) => [cookieKey(c), c]));
+  const previous = cookieSnapshot;
+  cookieSnapshot = next;
+  if (!previous) return;
+  const emit = (info: CookieChange) => {
+    for (const listener of cookieListeners) listener(info);
+  };
+  for (const [key, cookie] of next) {
+    const before = previous.get(key);
+    if (!before || before.value !== cookie.value) emit({ cookie, removed: false, cause: 'explicit' });
+  }
+  for (const [key, cookie] of previous) if (!next.has(key)) emit({ cookie, removed: true, cause: 'explicit' });
 }
 
 let watchingCookies = false;
@@ -269,6 +283,11 @@ const shim = {
     },
   },
 };
+
+// The extension's code describes its browser from navigator.userAgent (Discord's
+// client properties, discord.ts), and its requests go out as the desktop
+// browser the proxy names: the two must agree. This world's navigator only.
+Object.defineProperty(navigator, 'userAgent', { get: () => DESKTOP_USER_AGENT, configurable: true });
 
 const globals = globalThis as Record<string, unknown>;
 globals.browser = shim;

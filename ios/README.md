@@ -18,12 +18,15 @@ BitChord의 웹 플레이어(`web/app`)를 iPhone 앱으로 감싼 버전입니�
 
 ## 되는 것 / 안 되는 것
 
-- **됨:** 검색·앨범·아티스트·재생목록, 재생(VISIONOS 클라이언트의 AAC 128 kbps), 잠금 화면 컨트롤(WebKit Media Session), 가사, Google(YouTube Music)·Spotify 로그인, 저장한 곡은 파일 앱 › 나의 iPhone › BitChord.
-- **iOS에서 끔:** 크로스페이드·Automix(iOS는 media 요소 볼륨을 바꿀 수 없음), 뮤직비디오 화면(MSE 필요), Addons(데스크톱 전용 기능).
-- **아직 안 됨:** Listen Together(서버가 `bitchord://app` Origin의 WebSocket을 거절), "지금 듣는 중" 카운트(서버에 iOS 플랫폼이 없음).
+- **됨:** 검색·앨범·아티스트·재생목록, 재생(VISIONOS 클라이언트의 AAC 128 kbps), 잠금 화면 컨트롤(WebKit Media Session, 이전/다음 곡), 가사, Google(YouTube Music)·Spotify 로그인, 저장한 곡은 AAC(`.m4a`)로 파일 앱 › 나의 iPhone › BitChord.
+- **iPhone 화면에 맞춘 것:** 세로 화면 아래쪽 미니 플레이어(누르면 전체 화면 플레이어), 곡 목록은 한 번 탭으로 재생, `⋯` 메뉴·가사 버튼은 항상 보임, 확대·길게 누르기 미리보기 없음, 위아래 띠 색은 앱 테마를 따름. 앱이 종료돼도 대기열과 재생 위치가 남아 일시정지 상태로 복원된다.
+- **iOS에서 끔:** 크로스페이드·Automix·볼륨/음소거·수면 타이머 페이드(iOS는 페이지가 볼륨을 바꾸지 못함, 볼륨은 측면 버튼으로), YouTube Premium 오디오(Opus라 iOS에서 재생 불가), 뮤직비디오 화면(MSE 필요), Addons(데스크톱 전용 기능), Listen Together(서버가 `bitchord://app` Origin의 WebSocket을 거절).
+- **아직 안 됨:** "지금 듣는 중" 카운트(서버에 iOS 플랫폼이 없음).
+- **네트워크가 끊기면:** 재생 중 Wi-Fi↔셀룰러 전환이나 오래 멈춘 뒤 재개로 스트림이 실패하면, 같은 클라이언트에서 새 주소를 받아 같은 위치부터 다시 튼다(2분에 3번까지, 오프라인이면 연결을 최대 30초 기다림).
+- **계정 보호:** 앱의 로그인 쿠키는 확장 로직이 도는 브리지 world만 쓸 수 있다. 네이티브 프록시는 실행마다 만든 키가 있는 요청에만 쿠키를 붙이고, 페이지 world의 요청은 쿠키 없이, 이 기기·로컬 네트워크로는 보내지 않는다. Discord 토큰은 백업에서 제외된다.
 - **한국에서는** 로그인하지 않으면 홈 피드가 "In your area, YouTube Music is only available to Premium members."로 막혀 *Couldn't load this page*가 뜹니다. 검색·재생은 로그아웃 상태로도 됩니다. 사이드바의 *Continue with Google*로 로그인하면 홈과 보관함이 열립니다.
 - **확인한 범위:** CI의 시뮬레이터 테스트(`BitChordTests`)가 실제 WKWebView에서 페이지 로드, 보안 컨텍스트(`crypto.subtle`), 브리지(content world 간 메시지, 쿠키·저장소), 프록시(POST 본문 포함), InnerTube, BotGuard까지 통과합니다. 재생 테스트는 YouTube가 GitHub 서버 주소를 "Sign in to confirm you're not a bot"으로 막아 건너뛰고, 재생 경로(AAC 파일을 `<audio>`에)는 같은 JS를 데스크톱 브라우저에서 돌려 확인했습니다.
-- **실기기에서 아직 확인 못 한 것:** iPhone에서의 재생 자체, 백그라운드에서 다음 곡으로 넘어가기, 잠금 화면 컨트롤, Google 로그인 시트.
+- **실기기에서 아직 확인 못 한 것:** iPhone에서의 재생 자체, 백그라운드에서 다음 곡으로 넘어가기(다음 곡의 player 응답을 미리 받아 두고, 곡이 끝나기 12초 전부터 백그라운드 시간을 잡아 둔다), 잠금 화면 버튼 모양, AVFoundation이 itag 140의 길이를 맞게 읽는지(알려진 길이보다 5초 넘게 재생되면 곡을 끝낸다), Google·Spotify 로그인 시트.
 
 ## 설치 — Mac + Xcode (권장)
 

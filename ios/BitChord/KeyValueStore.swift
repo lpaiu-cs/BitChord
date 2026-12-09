@@ -30,6 +30,11 @@ final class KeyValueStore {
         values = next
         guard let data = try? JSONSerialization.data(withJSONObject: next) else { return }
         try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        // It holds sign-in tokens (Discord's): they stay on this device, out of iCloud and computer backups.
+        var url = file
+        var resource = URLResourceValues()
+        resource.isExcludedFromBackup = true
+        try? url.setResourceValues(resource)
     }
 
     /// The stored values for [keys]; every value when [keys] is nil.

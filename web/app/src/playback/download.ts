@@ -3,6 +3,7 @@ import { proxied } from '@/addons/media';
 import { addonStreamFor, streamForKey, type ResolvedAddonStream } from '@/addons/resolve';
 import { isLossless } from '@/addons/format';
 import { useAddons } from '@/addons/store';
+import { config } from '@/config';
 import type { Track } from '@/data/music/types';
 import { desktop } from '@/desktop';
 import { fetchTrackAudio } from '@/playback/automix/fetchAudio';
@@ -137,9 +138,43 @@ async function save(name: string, ext: string, bytes: Uint8Array): Promise<void>
   const link = document.createElement('a');
   link.href = url;
   link.download = `${name}.${ext}`;
+  if (config.ios) {
+    // The iOS app saves it to Files › On My iPhone › BitChord and says when it has.
+    const saved = iosSaved();
+    document.body.append(link);
+    link.click();
+    link.remove();
+    const ok = await saved;
+    URL.revokeObjectURL(url);
+    if (ok === false) throw new Error('the app couldn’t save the file');
+    toast(ok ? `Saved “${name}” to Files › BitChord` : `Downloaded “${name}”`);
+    return;
+  }
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   toast(`Downloaded “${name}”`);
+}
+
+/** Saves in flight in the iOS app, oldest first: the app reports each one as it finishes. */
+const iosPending: ((ok: boolean | null) => void)[] = [];
+if (config.ios) {
+  addEventListener('bitchord:download', (event) => {
+    iosPending.shift()?.((event as CustomEvent<{ ok: boolean }>).detail?.ok === true);
+  });
+}
+
+/** Whether the iOS app saved the next file it's handed; null if it never said (after a minute). */
+function iosSaved(): Promise<boolean | null> {
+  return new Promise((resolve) => {
+    const settle = (ok: boolean | null) => {
+      clearTimeout(timer);
+      const at = iosPending.indexOf(settle);
+      if (at >= 0) iosPending.splice(at, 1);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => settle(null), 60_000);
+    iosPending.push(settle);
+  });
 }
 
 export async function downloadTrack(track: Track): Promise<void> {

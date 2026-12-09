@@ -93,7 +93,7 @@ final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
         let type = Self.contentType(for: file)
         if type.hasPrefix("text/html"), let html = String(data: data, encoding: .utf8) {
             // The header below says it too; the tag holds even if WebKit ignores a scheme handler's header.
-            data = Data(html.replacingOccurrences(of: "<head>", with: "<head><meta name=\"referrer\" content=\"no-referrer\" />").utf8)
+            data = Data(Self.withNoReferrer(html).utf8)
         }
         var headers = [
             "Content-Type": type,
@@ -108,6 +108,17 @@ final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
         task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!)
         task.didReceive(data)
         task.didFinish()
+    }
+
+    /// The page with `<meta name="referrer" content="no-referrer">` first in
+    /// its head (or first of all, if it has no head tag to find).
+    static func withNoReferrer(_ html: String) -> String {
+        let tag = "<meta name=\"referrer\" content=\"no-referrer\" />"
+        guard let head = html.range(of: #"<head(\s[^>]*)?>"#, options: [.regularExpression, .caseInsensitive]) else {
+            NSLog("BitChord: index.html has no <head>; the referrer tag goes first")
+            return tag + html
+        }
+        return html.replacingCharacters(in: head.upperBound..<head.upperBound, with: tag)
     }
 
     private static let knownTypes: [String: String] = [

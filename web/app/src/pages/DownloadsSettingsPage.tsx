@@ -1,4 +1,5 @@
 import { Download } from 'lucide-react';
+import { config } from '@/config';
 import { PageHeader } from '@/components/PageHeader';
 import { setDownloadSettings, useDownloadSettings, type DownloadQuality } from '@/playback/download';
 import { Select } from '@/components/Select';
@@ -7,7 +8,8 @@ import { settingsUi } from './settingsStyles';
 const QUALITIES = [
   { value: 'auto', label: 'Auto' },
   { value: 'high', label: 'High (YouTube)' },
-  { value: 'lossless', label: 'Lossless (addons)' },
+  // Addons run in the desktop app only.
+  ...(config.desktop ? [{ value: 'lossless', label: 'Lossless (addons)' }] : []),
 ];
 
 /** Downloads: which copy a saved song is. */
