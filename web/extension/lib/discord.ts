@@ -54,11 +54,20 @@ interface Account {
 
 // ---- Identity ------------------------------------------------------------------
 
-/** Safari on an iPhone: the iOS app, whose web view says it's Safari (ios/BitChord/WebViewController.swift). */
+/**
+ * The client is whatever the User-Agent says, since the socket carries that
+ * User-Agent. Safari is the iOS app's web view (ios/BitChord/WebViewController.swift):
+ * on an iPhone, and on an iPad as either Mobile Safari or, in its desktop
+ * mode, Safari on a Mac. Chrome's and Edge's User-Agents name Safari too,
+ * but no Version/ before it.
+ */
 const APPLE_MOBILE = /\b(?:iPhone|iPad|iPod)\b/;
+const SAFARI = /\bVersion\/[\d.]+.*\bSafari\//;
+const NOT_SAFARI = /\b(?:Chrome|Chromium|CriOS|Edg|EdgiOS|Firefox|FxiOS|OPR)\//;
 
 function browserName(): string {
-  if (APPLE_MOBILE.test(navigator.userAgent)) return 'Mobile Safari';
+  const ua = navigator.userAgent;
+  if (SAFARI.test(ua) && !NOT_SAFARI.test(ua)) return APPLE_MOBILE.test(ua) ? 'Mobile Safari' : 'Safari';
   return import.meta.env.FIREFOX ? 'Firefox' : 'Chrome';
 }
 
