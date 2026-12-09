@@ -308,7 +308,8 @@ function NowPlayingItems({ track, onClose }: { track: Track; onClose: () => void
   const isVideo = versions.data?.isVideo ?? !track.album;
   const onAddon = stream?.mode === 'addon';
   const copyRow = config.desktop && (addonsOn || onAddon);
-  const versionRow = !inParty;
+  // The iOS app shows no music video (no Media Source Extensions), so it only goes from a video back to the song.
+  const versionRow = !inParty && (!config.ios || isVideo);
   if (!copyRow && !versionRow) return null;
 
   const upgrade = async () => {

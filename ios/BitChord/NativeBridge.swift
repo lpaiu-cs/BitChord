@@ -53,13 +53,13 @@ final class BridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
         case "storage.get":
             return controller.store.get(params["keys"] as? [String])
         case "storage.set":
-            controller.store.set(params["items"] as? [String: Any] ?? [:])
+            try controller.store.set(params["items"] as? [String: Any] ?? [:])
             return NSNull()
         case "storage.remove":
-            controller.store.remove(params["keys"] as? [String] ?? [])
+            try controller.store.remove(params["keys"] as? [String] ?? [])
             return NSNull()
         case "storage.clear":
-            controller.store.clear()
+            try controller.store.clear()
             return NSNull()
 
         case "tabs.open":

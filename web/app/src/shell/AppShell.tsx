@@ -47,7 +47,9 @@ export function AppShell() {
   useKeyboardShortcuts();
   useDiscordPresence();
   // Listen Together: pick a party back up after a reload, and keep the player in step with it.
+  // Not in the iOS app, which hides it (the party server turns its WebSocket away).
   useEffect(() => {
+    if (config.ios) return;
     resumeSession();
     return startPartySync();
   }, []);

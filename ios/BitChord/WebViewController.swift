@@ -103,6 +103,8 @@ final class WebViewController: UIViewController {
         network.onChange = { [weak self] in self?.emitToPage("network.changed", data: self?.network.state) }
         network.start()
         NotificationCenter.default.addObserver(self, selector: #selector(cameToForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
+        // Also once active: a process that ended as the app was coming back missed the first.
+        NotificationCenter.default.addObserver(self, selector: #selector(cameToForeground), name: UIApplication.didBecomeActiveNotification, object: nil)
 
         webView.load(URLRequest(url: Self.startURL))
     }
@@ -168,15 +170,15 @@ extension WebViewController: WKNavigationDelegate {
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
+        let scheme = url.scheme?.lowercased() ?? ""
+        // The proxy answers requests, never as a page, a frame or a download:
+        // a remote page shown at the app's own origin could use everything the app can.
+        if scheme == Self.scheme && url.path.hasPrefix(AppSchemeHandler.netPath) {
+            return decisionHandler(.cancel)
+        }
         // A saved track (`<a download>` over a blob, playback/download.ts) goes to Files.
         if navigationAction.shouldPerformDownload {
             return decisionHandler(.download)
-        }
-        let scheme = url.scheme?.lowercased() ?? ""
-        // The proxy answers requests, never as a page or frame: a remote page
-        // shown at the app's own origin could use everything the app can.
-        if scheme == Self.scheme && url.path.hasPrefix(AppSchemeHandler.netPath) {
-            return decisionHandler(.cancel)
         }
         if scheme == Self.scheme || scheme == "about" || scheme == "blob" || scheme == "data" {
             return decisionHandler(.allow)
@@ -242,31 +244,44 @@ extension WebViewController: WKDownloadDelegate {
     }
 
     func downloadDidFinish(_ download: WKDownload) {
-        reportDownload(ok: true)
+        reportDownload(download, ok: true)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         NSLog("BitChord: a download failed: \(error)")
-        reportDownload(ok: false)
+        reportDownload(download, ok: false)
     }
 
-    /// playback/download.ts waits for this to say whether the song was saved.
-    private func reportDownload(ok: Bool) {
-        let script = "window.dispatchEvent(new CustomEvent('bitchord:download', { detail: { ok: \(ok) } }))"
+    /// playback/download.ts waits for this to say whether the song was saved,
+    /// matched by the blob URL it handed over: two saves can finish in either order.
+    private func reportDownload(_ download: WKDownload, ok: Bool) {
+        let detail: [String: Any] = ["ok": ok, "url": download.originalRequest?.url.map { $0.absoluteString as Any } ?? NSNull()]
+        guard let json = try? JSONSerialization.data(withJSONObject: detail), let text = String(data: json, encoding: .utf8) else { return }
+        let script = "window.dispatchEvent(new CustomEvent('bitchord:download', { detail: \(text) }))"
         webView.evaluateJavaScript(script, in: nil, in: .page) { _ in }
     }
 
     /// A name Files will take: no path separators or control characters, not
-    /// hidden, and short enough for the file system (255 bytes) with its extension.
+    /// hidden, and short enough for the file system (255 bytes) with its
+    /// extension. The extension is a short run of letters and digits, or none.
     static func fileName(from suggested: String) -> String {
         let unsafe = CharacterSet(charactersIn: #"/\:"#).union(.controlCharacters).union(.newlines)
-        var name = suggested.components(separatedBy: unsafe).joined(separator: "-").trimmingCharacters(in: .whitespaces)
-        while name.hasPrefix(".") { name.removeFirst() }
-        if name.isEmpty { name = "BitChord download" }
-        let ext = (name as NSString).pathExtension
-        var base = (name as NSString).deletingPathExtension
+        let cleaned = suggested.components(separatedBy: unsafe).joined(separator: "-").trimmingCharacters(in: .whitespaces)
+        var base = cleaned
+        var ext = ""
+        if let dot = cleaned.lastIndex(of: ".") {
+            let candidate = String(cleaned[cleaned.index(after: dot)...])
+            if !candidate.isEmpty, candidate.utf8.count <= 16, candidate.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) {
+                ext = candidate
+                base = String(cleaned[..<dot])
+            }
+        }
+        // Not hidden; an untitled song still gets a name before its extension.
+        while base.hasPrefix(".") { base.removeFirst() }
+        base = base.trimmingCharacters(in: .whitespaces)
+        if base.isEmpty { base = "BitChord download" }
         let budget = 240 - (ext.isEmpty ? 0 : ext.utf8.count + 1)
-        while base.utf8.count > budget { base.removeLast() }
+        while base.utf8.count > budget, !base.isEmpty { base.removeLast() }
         return ext.isEmpty ? base : "\(base).\(ext)"
     }
 }
@@ -317,7 +332,8 @@ extension WebViewController: WKUIDelegate {
             if presented.isBeingDismissed { return false }
             top = presented
         }
-        if top is UIAlertController { return false }
+        // Mid-transition UIKit drops the presentation without a word.
+        if top is UIAlertController || top.isBeingPresented || top.transitionCoordinator != nil { return false }
         top.present(alert, animated: true)
         return true
     }

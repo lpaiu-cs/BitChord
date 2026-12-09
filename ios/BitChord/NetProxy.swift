@@ -121,7 +121,7 @@ final class NetProxy {
             request.setValue(jar, forHTTPHeaderField: "Cookie")
         }
 
-        let guardian = RedirectGuard(original: target, cookieJar: credentials ? cookieJar : nil)
+        let guardian = RedirectGuard(original: target, trusted: trusted, cookieJar: credentials ? cookieJar : nil, ruleCookie: cookie != nil)
         let (data, response) = try await session.data(for: request, delegate: guardian)
         guard let http = response as? HTTPURLResponse else { throw ProxyError.notHTTP }
         let finalURL = http.url ?? target
@@ -147,13 +147,19 @@ final class NetProxy {
     }
 
     /// This device, or an address only its local network reaches (by name or
-    /// literal; a public name that resolves to one isn't caught).
+    /// literal; a public name that resolves to one isn't caught). Every hop of
+    /// a redirect is asked too (RedirectGuard).
     static func isLocal(_ url: URL) -> Bool {
         guard let raw = url.host?.lowercased(), !raw.isEmpty else { return true }
-        let host = raw.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") { return true }
+        var host = raw.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        // "localhost." is localhost; "fe80::1%en0" is fe80::1 on an interface.
+        while host.hasSuffix(".") { host.removeLast() }
+        if let zone = host.firstIndex(of: "%") { host = String(host[..<zone]) }
+        if host.isEmpty || host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") { return true }
+        // inet_aton, not inet_pton: it reads the short and numeric forms a
+        // resolver also accepts (127.1, 0x7f000001, 2130706433).
         var v4 = in_addr()
-        if inet_pton(AF_INET, host, &v4) == 1 {
+        if inet_aton(host, &v4) == 1 {
             return isLocalIPv4(withUnsafeBytes(of: v4.s_addr) { Array($0) })
         }
         var v6 = in6_addr()
@@ -196,16 +202,25 @@ final class NetProxy {
     }
 }
 
-/// Follows redirects, but a Cookie or Authorization header meant for one host
-/// never goes on to another, or from https to plain http. A signed-in
-/// request keeps the cookies each hop sets, as a browser would.
+/// Follows redirects under the first request's rules, on every hop:
+/// - http and https only, and a request without the proxy key never reaches
+///   this device or its local network (NetProxy.isLocal);
+/// - a signed-in request keeps the cookies each hop sets and sends each hop
+///   the jar's cookies for it, as a browser would;
+/// - a Cookie a rule set (Spotify's `sp_dc`) and Authorization go no further
+///   than the origin (scheme, host, port) they were meant for.
+/// A hop it won't follow ends the request with the redirect itself.
 private final class RedirectGuard: NSObject, URLSessionTaskDelegate {
-    private let originalHost: String?
+    private let original: URL
+    private let trusted: Bool
     private let cookieJar: CookieJar?
+    private let ruleCookie: Bool
 
-    init(original: URL, cookieJar: CookieJar?) {
-        originalHost = original.host?.lowercased()
+    init(original: URL, trusted: Bool, cookieJar: CookieJar?, ruleCookie: Bool) {
+        self.original = original
+        self.trusted = trusted
         self.cookieJar = cookieJar
+        self.ruleCookie = ruleCookie
     }
 
     func urlSession(
@@ -215,18 +230,35 @@ private final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
+        guard let target = request.url, let scheme = target.scheme?.lowercased(), scheme == "https" || scheme == "http"
+        else { return completionHandler(nil) }
+        if !trusted && NetProxy.isLocal(target) { return completionHandler(nil) }
+
         var next = request
-        let from = response.url ?? task.currentRequest?.url
-        let downgrade = from?.scheme?.lowercased() == "https" && next.url?.scheme?.lowercased() == "http"
-        if next.url?.host?.lowercased() != originalHost || downgrade {
-            next.setValue(nil, forHTTPHeaderField: "Cookie")
-            next.setValue(nil, forHTTPHeaderField: "Authorization")
+        let sameOrigin = Self.origin(of: target) == Self.origin(of: original)
+        if !sameOrigin { next.setValue(nil, forHTTPHeaderField: "Authorization") }
+        if ruleCookie {
+            if !sameOrigin { next.setValue(nil, forHTTPHeaderField: "Cookie") }
+            return completionHandler(next)
         }
-        guard let cookieJar, let hop = response.url else { return completionHandler(next) }
-        let redirect = next
+        guard let cookieJar else {
+            next.setValue(nil, forHTTPHeaderField: "Cookie")
+            return completionHandler(next)
+        }
+        let hop = response.url ?? task.currentRequest?.url ?? original
+        let base = next
         Task {
             await cookieJar.keep(from: response, for: hop)
+            let header = await cookieJar.cookieHeader(for: target)
+            var redirect = base
+            redirect.setValue(header, forHTTPHeaderField: "Cookie")
             completionHandler(redirect)
         }
+    }
+
+    private static func origin(of url: URL) -> String {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let port = url.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : -1)
+        return "\(scheme)://\(url.host?.lowercased() ?? ""):\(port)"
     }
 }

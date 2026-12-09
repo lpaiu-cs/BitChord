@@ -85,12 +85,13 @@ final class SheetBrowser {
 @MainActor
 final class BrowserSheet: UIViewController, UIAdaptivePresentationControllerDelegate {
     /// A sign-in that finished: it started on [start], has come back to
-    /// [landed], and the session cookie is there (as windows.ts decides it).
+    /// [landed], and a session cookie is there (as windows.ts decides it).
     private struct Finish {
         let start: String
         let landed: String
         let cookieURL: URL
-        let cookieName: String
+        /// Any one of these will do.
+        let cookieNames: Set<String>
     }
 
     private static let finishes = [
@@ -98,15 +99,22 @@ final class BrowserSheet: UIViewController, UIAdaptivePresentationControllerDele
             start: #"^https://accounts\.google\.com/"#,
             landed: #"^https://(music|www)\.youtube\.com/"#,
             cookieURL: URL(string: "https://music.youtube.com/")!,
-            cookieName: "SAPISID"
+            // The ones the extension signs with (web/extension/lib/ytAuth.ts, SIGNING_COOKIES).
+            cookieNames: ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"]
         ),
         Finish(
             start: #"^https://accounts\.spotify\.com/"#,
             landed: #"^https://open\.spotify\.com/"#,
             cookieURL: URL(string: "https://open.spotify.com/")!,
-            cookieName: "sp_dc"
+            cookieNames: ["sp_dc"]
         ),
     ]
+
+    /// The one thing the extension runs in a sheet is reading Discord's session
+    /// (web/extension/lib/discord.ts): a sheet that has gone on to another site
+    /// gets nothing run in it, checked in the page as the script starts.
+    private static let discordOnly =
+        #"if (!/^https:\/\/([a-z0-9-]+\.)*discord\.com$/.test(location.origin)) throw new Error('BitChord runs scripts on discord.com only');"#
 
     let id: Int
     private let initialURL: URL
@@ -160,7 +168,10 @@ final class BrowserSheet: UIViewController, UIAdaptivePresentationControllerDele
         guard !closed else { return }
         closed = true
         onClose(id)
-        navigationController?.dismiss(animated: true)
+        // From the presenter: with a popup over the sheet (Spotify's "Continue
+        // with Google"), dismissing the sheet itself would close only the popup.
+        let sheet = navigationController
+        (sheet?.presentingViewController ?? sheet)?.dismiss(animated: true)
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
@@ -171,8 +182,9 @@ final class BrowserSheet: UIViewController, UIAdaptivePresentationControllerDele
 
     func run(_ source: String) async throws -> Any? {
         guard let webView, !closed else { throw BridgeError.noTab(id) }
+        let guarded = Self.discordOnly + "\n" + source
         return try await withCheckedThrowingContinuation { continuation in
-            webView.callAsyncJavaScript(source, arguments: [:], in: nil, in: .page) { result in
+            webView.callAsyncJavaScript(guarded, arguments: [:], in: nil, in: .page) { result in
                 switch result {
                 case let .success(value): continuation.resume(returning: value)
                 case let .failure(error): continuation.resume(throwing: error)
@@ -190,8 +202,13 @@ final class BrowserSheet: UIViewController, UIAdaptivePresentationControllerDele
         }
         guard let finish = started, address.range(of: finish.landed, options: .regularExpression) != nil else { return }
         Task { @MainActor in
-            let cookies = await cookieJar.cookies(for: finish.cookieURL)
-            if cookies.contains(where: { $0.name == finish.cookieName }) { close() }
+            // The cookie can land a moment after the page that set it.
+            for attempt in 0..<4 {
+                if attempt > 0 { try? await Task.sleep(nanoseconds: 750_000_000) }
+                guard !closed else { return }
+                let cookies = await cookieJar.cookies(for: finish.cookieURL)
+                if cookies.contains(where: { finish.cookieNames.contains($0.name) }) { return close() }
+            }
         }
     }
 }
@@ -257,7 +274,9 @@ final class PopupSheet: UIViewController, WKUIDelegate {
     func webViewDidClose(_ webView: WKWebView) { dismissPopup() }
 
     private func dismissPopup() {
-        navigationController?.dismiss(animated: true)
+        // From the sheet under it, so whatever the popup has up goes too.
+        let popup = navigationController
+        (popup?.presentingViewController ?? popup)?.dismiss(animated: true)
     }
 
     /// A popup of the popup: in place.

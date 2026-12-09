@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { config } from '@/config';
 import { getPlayhead, pauseForSleep, setSleepGain, setStopAfterTrack, usePlayer } from '@/state/player';
 import { trackLog } from '@/playback/trackLog';
 
@@ -34,11 +35,12 @@ function loadPrefs(): Pick<SleepTimerState, 'fadeOut' | 'customMinutes'> {
   try {
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Partial<SleepTimerState>;
     return {
-      fadeOut: saved.fadeOut ?? true,
+      // iOS doesn't let a page set the volume: there is no fade to draw.
+      fadeOut: !config.ios && (saved.fadeOut ?? true),
       customMinutes: typeof saved.customMinutes === 'number' ? clampCustom(saved.customMinutes) : 90,
     };
   } catch {
-    return { fadeOut: true, customMinutes: 90 };
+    return { fadeOut: !config.ios, customMinutes: 90 };
   }
 }
 
@@ -53,11 +55,26 @@ export const clampCustom = (minutes: number) =>
 export const useSleepTimer = create<SleepTimerState>()(() => ({ endsAt: null, afterTrack: false, ...loadPrefs() }));
 
 let ticker: ReturnType<typeof setInterval> | null = null;
+let alarm: ReturnType<typeof setTimeout> | null = null;
+
+function stopClock() {
+  if (ticker) clearInterval(ticker);
+  if (alarm) clearTimeout(alarm);
+  ticker = null;
+  alarm = null;
+}
 
 function run() {
-  if (ticker) clearInterval(ticker);
-  ticker = setInterval(tick, TICK_MS);
-  tick();
+  stopClock();
+  const { endsAt, fadeOut } = useSleepTimer.getState();
+  if (fadeOut) {
+    ticker = setInterval(tick, TICK_MS);
+    tick();
+  } else if (endsAt !== null) {
+    // Nothing to fade, so nothing to do until the end: wake once, then
+    // (woken early) again. "After this song" waits on the player's own end.
+    alarm = setTimeout(() => (Date.now() >= endsAt ? tick() : run()), Math.max(0, endsAt - Date.now()) + 50);
+  }
 }
 
 /** An equal-power curve: the fade sounds even rather than dropping away at the end. */
@@ -92,8 +109,7 @@ function tick() {
 
 /** Clears the timer; the fade lifts once the pause has landed, so the next play is at full volume. */
 function finish() {
-  if (ticker) clearInterval(ticker);
-  ticker = null;
+  stopClock();
   setStopAfterTrack(null);
   useSleepTimer.setState({ endsAt: null, afterTrack: false });
   setTimeout(() => {
@@ -119,8 +135,7 @@ export function sleepAfterThisSong(): void {
 }
 
 export function cancelSleepTimer(): void {
-  if (ticker) clearInterval(ticker);
-  ticker = null;
+  stopClock();
   setStopAfterTrack(null);
   useSleepTimer.setState({ endsAt: null, afterTrack: false });
   setSleepGain(1);
@@ -130,6 +145,9 @@ export function setSleepFadeOut(on: boolean): void {
   useSleepTimer.setState({ fadeOut: on });
   savePrefs();
   if (!on) setSleepGain(1);
+  // A timer under way keeps its end, on the clock the fade needs (or doesn't).
+  const { endsAt, afterTrack } = useSleepTimer.getState();
+  if (endsAt !== null || afterTrack) run();
 }
 
 export function setCustomMinutes(minutes: number): void {
