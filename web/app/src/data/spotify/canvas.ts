@@ -55,7 +55,8 @@ export function useCanvas(): string | null {
   const enabled = useSpotifySettings((s) => s.canvas);
   const still = useReducedMotion();
   const track = usePlayer((s) => s.nowPlaying);
-  const allowed = signedIn && enabled && !still && !useMetered();
+  const metered = useMetered();
+  const allowed = signedIn && enabled && !still && !metered;
   const query = useQuery({
     queryKey: ['spotify', 'data', 'canvas', track?.videoId ?? ''],
     queryFn: () => fetchCanvas(track!),

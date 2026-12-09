@@ -32,11 +32,13 @@ function readJson(key: string): unknown {
   }
 }
 
-function write(key: string, value: unknown): void {
+/** Whether it was written; storage full keeps the last good copy. */
+function write(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // Storage full: the last good copy stays.
+    return false;
   }
 }
 
@@ -47,16 +49,30 @@ function validQueue(value: unknown): SavedQueue | null {
   return { queue: saved.queue, index: saved.index!, canonical: Array.isArray(saved.canonical) ? saved.canonical : null };
 }
 
-function readSaved(): { saved: SavedQueue; positionSec: number } | null {
+/** The kept queue and place; `migrated` when they came from the first build's record. */
+function readSaved(): { saved: SavedQueue; positionSec: number; migrated: boolean } | null {
   const saved = validQueue(readJson(QUEUE_KEY));
   if (saved) {
     const place = readJson(PLACE_KEY) as Partial<SavedPlace> | null;
     const here = place?.entryId === saved.queue[saved.index]!.entryId && typeof place.positionSec === 'number';
-    return { saved, positionSec: here ? place.positionSec! : 0 };
+    return { saved, positionSec: here ? place.positionSec! : 0, migrated: false };
   }
   const old = readJson(OLD_KEY) as { queue?: unknown; index?: unknown; positionSec?: unknown } | null;
   const migrated = validQueue(old && { queue: old.queue, index: old.index, canonical: null });
-  return migrated ? { saved: migrated, positionSec: typeof old?.positionSec === 'number' ? old.positionSec : 0 } : null;
+  return migrated ? { saved: migrated, positionSec: typeof old?.positionSec === 'number' ? old.positionSec : 0, migrated: true } : null;
+}
+
+/**
+ * The first build's record goes only once both new ones hold what it did:
+ * until then it is still the only copy, and the next launch reads it again.
+ */
+function finishMigration(restored: ReturnType<typeof readSaved>): void {
+  if (restored?.migrated) {
+    const { saved, positionSec } = restored;
+    const entryId = saved.queue[saved.index]!.entryId;
+    if (!write(QUEUE_KEY, saved) || !write(PLACE_KEY, { entryId, positionSec } satisfies SavedPlace)) return;
+  }
+  localStorage.removeItem(OLD_KEY);
 }
 
 function saveQueue(): void {
@@ -100,7 +116,7 @@ export function useIosPlaybackSync(): void {
         restoreQueue(saved.queue, saved.index, saved.canonical);
       }
     }
-    localStorage.removeItem(OLD_KEY);
+    finishMigration(restored);
 
     let queueTimer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = usePlayer.subscribe((s, prev) => {

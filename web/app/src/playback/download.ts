@@ -174,10 +174,10 @@ class UnconfirmedSave extends Error {}
 const iosPending = new Map<string, (ok: boolean | null) => void>();
 if (config.ios) {
   addEventListener('bitchord:download', (event) => {
+    // Only the save it names: a report for one that already timed out
+    // belongs to no other, and settling another would free its blob early.
     const detail = (event as CustomEvent<{ ok?: boolean; url?: string | null }>).detail;
-    // A URL WebKit reports some other way than it was given: the one save waiting is the one.
-    const settle = iosPending.get(detail?.url ?? '') ?? (iosPending.size === 1 ? [...iosPending.values()][0] : undefined);
-    settle?.(detail?.ok === true);
+    if (detail?.url) iosPending.get(detail.url)?.(detail.ok === true);
   });
 }
 
