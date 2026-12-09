@@ -25,7 +25,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     /// Playback, not ambient: the music keeps going with the screen locked
     /// or the silent switch on (with UIBackgroundModes: audio in Info.plist).
-    private static func setUpAudioSession() {
+    nonisolated private static func setUpAudioSession() {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         } catch {

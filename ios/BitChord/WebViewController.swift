@@ -255,7 +255,7 @@ extension WebViewController: WKDownloadDelegate {
     /// playback/download.ts waits for this to say whether the song was saved,
     /// matched by the blob URL it handed over: two saves can finish in either order.
     private func reportDownload(_ download: WKDownload, ok: Bool) {
-        let detail: [String: Any] = ["ok": ok, "url": download.originalRequest?.url?.absoluteString ?? NSNull()]
+        let detail: [String: Any] = ["ok": ok, "url": download.originalRequest?.url.map { $0.absoluteString as Any } ?? NSNull()]
         guard let json = try? JSONSerialization.data(withJSONObject: detail), let text = String(data: json, encoding: .utf8) else { return }
         let script = "window.dispatchEvent(new CustomEvent('bitchord:download', { detail: \(text) }))"
         webView.evaluateJavaScript(script, in: nil, in: .page) { _ in }
