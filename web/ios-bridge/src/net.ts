@@ -24,13 +24,6 @@ function proxyKey(): string | undefined {
   return (globalThis as { __bitchordProxyKey?: string }).__bitchordProxyKey;
 }
 
-/**
- * Who the requests say they are when the code doesn't say: the desktop
- * browser the web player was measured in. NetProxy.swift sends the same.
- */
-export const DESKTOP_USER_AGENT =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36';
-
 /** The native proxy's path on the app's own origin. */
 export const NET_PATH = '/__bc/net';
 

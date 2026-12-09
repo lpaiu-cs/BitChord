@@ -14,7 +14,7 @@
  * - permissions: always granted; an app has no per-host prompt.
  */
 import { callNative, onNative } from './native';
-import { DESKTOP_USER_AGENT, isProxyable, planFor, proxiedFetch } from './net';
+import { isProxyable, planFor, proxiedFetch } from './net';
 
 type Rule = Browser.declarativeNetRequest.Rule;
 type Cookie = Browser.cookies.Cookie;
@@ -284,10 +284,21 @@ const shim = {
   },
 };
 
-// The extension's code describes its browser from navigator.userAgent (Discord's
-// client properties, discord.ts), and its requests go out as the desktop
-// browser the proxy names: the two must agree. This world's navigator only.
-Object.defineProperty(navigator, 'userAgent', { get: () => DESKTOP_USER_AGENT, configurable: true });
+/**
+ * Discord sees one browser: this web view, which says it's Safari on an
+ * iPhone (WebViewController.swift), as the sign-in sheet that gave the token
+ * does. Its gateway socket can't be dressed (a web view's WebSocket keeps the
+ * view's own User-Agent), so discord.ts describes the client from this
+ * navigator.userAgent and its REST calls go out with it too. Other requests
+ * keep the desktop browser the proxy names by default (NetProxy.swift).
+ */
+const DISCORD_AS_THIS_WEB_VIEW: Rule = {
+  id: 9400,
+  priority: 1,
+  condition: { urlFilter: '||discord.com/' },
+  action: { type: 'modifyHeaders', requestHeaders: [{ header: 'User-Agent', operation: 'set', value: navigator.userAgent }] },
+};
+sessionRules.set(DISCORD_AS_THIS_WEB_VIEW.id, DISCORD_AS_THIS_WEB_VIEW);
 
 const globals = globalThis as Record<string, unknown>;
 globals.browser = shim;

@@ -68,6 +68,17 @@ describe('proxiedFetch', () => {
     expect(headers.get('Cookie')).toBeNull();
   });
 
+  it("sends a User-Agent a rule set as X-Bc-UA (Discord's calls, as the web view)", async () => {
+    const safari = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1';
+    const { headers } = await sent(new Request('https://discord.com/api/v9/users/@me'), [
+      rule(400, 1, '||discord.com/api/', 'Origin', 'https://discord.com'),
+      rule(9400, 1, '||discord.com/', 'User-Agent', safari),
+    ]);
+    expect(headers.get('X-Bc-UA')).toBe(safari);
+    expect(headers.get('X-Bc-Origin')).toBe('https://discord.com');
+    expect(headers.get('User-Agent')).toBeNull();
+  });
+
   it('carries the proxy key only where the bridge set one', async () => {
     const request = () => new Request('https://music.youtube.com/youtubei/v1/browse', { method: 'POST', body: '{}' });
     expect((await sent(request(), [], true)).headers.get('X-Bc-Key')).toBeNull();
