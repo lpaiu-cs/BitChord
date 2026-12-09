@@ -1,156 +1,69 @@
 <div align="center">
 
-<br/>
-<br/>
+<img src="ios/BitChord/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="BitChord for iOS app icon" width="128" />
 
-<img src="Logo.png" alt="BitChord app icon" width="200" />
+# BitChord for iOS
 
-# BitChord
+[BitChord](https://github.com/kushagrasinghx/BitChord)(YouTube Music 클라이언트)를 iPhone에서 쓰기 위한 개인용 포크
 
-### Aesthetic YouTube Music Client
+*A personal iPhone build of BitChord: its web player in a WKWebView, with the browser extension's work done by the app.*
 
-<br/>
-
-[![Latest release](https://img.shields.io/github/v/release/kushagrasinghx/BitChord?style=for-the-badge&labelColor=0d1117)](https://github.com/kushagrasinghx/BitChord/releases)
-[![License](https://img.shields.io/github/license/kushagrasinghx/BitChord?style=for-the-badge&labelColor=0d1117)](https://github.com/kushagrasinghx/BitChord/blob/main/LICENSE)
-[![Downloads](https://img.shields.io/github/downloads/kushagrasinghx/BitChord/total?style=for-the-badge&labelColor=0d1117)](https://github.com/kushagrasinghx/BitChord/releases)
-[![Listening now](https://api.bitchord.kushagrasingh.in/api/stats/live/badge.svg)](https://api.bitchord.kushagrasingh.in/api/stats/live)
-
-<br/>
-
-[**Download**](#download) · [**Features**](#features) · [**Contributing**](#contributing) · [**Support**](#support) · [**Disclaimer**](#disclaimer)
-
-<br/>
-
-<a href="https://fmhy.net/mobile#youtube-music" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/available/fmhy/cozy.svg" alt="Featured on FMHY" height="55"/></a>
-<a href="https://trendshift.io/repositories/177639?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-177639" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/177639" alt="kushagrasinghx%2FBitChord | Trendshift" width="250" height="55"/></a>
+[![iOS](https://github.com/lpaiu-cs/BitChord/actions/workflows/ios.yml/badge.svg?branch=ios)](https://github.com/lpaiu-cs/BitChord/actions/workflows/ios.yml)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
 </div>
 
 > [!IMPORTANT]
-> BitChord is not affiliated with, endorsed by, or connected to YouTube or Google in any way. Use it at your own discretion.
+> 공식 BitChord 배포판이 아닙니다. 원본 프로젝트, YouTube, Google과 관계없는 개인용 빌드이며, App Store 없이 자기 기기에 직접 설치(사이드로드)해서 씁니다.
 
----
+## 무엇인가
 
-<div align="center">
+원본 BitChord는 Android 앱과 웹 플레이어(브라우저 확장, 데스크톱 앱 포함)를 냅니다. iOS 앱은 없습니다. 이 포크는 웹 플레이어를 iPhone 앱으로 감쌉니다.
 
-<img src="Banner.png" alt="BitChord banner" width="100%" />
+- **화면:** 원본 웹 플레이어(`web/app`)를 WKWebView에 그대로 담고, iPhone에 맞는 부분만 더했습니다. 세로 화면의 미니 플레이어, 터치 조작, 확대 막기 등입니다.
+- **확장 프로그램의 일:** YouTube·Spotify·Discord 요청, 쿠키, 저장소처럼 브라우저 확장이 하던 일을 앱 안의 브리지(`web/ios-bridge`)와 Swift 코드(`ios/`)가 대신합니다. 로그인 쿠키는 앱의 브리지만 쓸 수 있습니다.
+- **재생:** iOS WebKit에는 Media Source Extensions가 없어서, YouTube의 AAC 파일을 `<audio>`로 바로 재생합니다. 잠금 화면 컨트롤과 백그라운드 재생이 됩니다.
 
-<h1><a id="features"></a>Features</h1>
+설계, 되는 것과 안 되는 것, 실기기에서 아직 확인하지 못한 것은 [ios/README.md](ios/README.md)에 있습니다.
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
+## 설치
 
-#### Playback
-- **Search, browse and play** anything available on YouTube Music.
-- **Hi-Res lossless audio** — FLAC/ALAC from a configured module source, with YouTube Music as fallback.
-- **Gapless playback with true crossfade**, adjustable 0–12s.
-- **Automix [Beta]** — DJ-style transitions with beat-matching and tempo-stretching.
-- **Offline downloads** — save tracks with embedded metadata.
-- **Local music library** integration.
-- **Background playback** via a proper foreground media session.
-- **Apple-like lyrics animation** — credit to [binimum](https://github.com/binimum/am-lyrics).
+- **Mac 없이 (Windows):** [Actions › iOS](https://github.com/lpaiu-cs/BitChord/actions/workflows/ios.yml)의 최근 성공한 실행에서 `BitChord-unsigned-ipa`를 받아 [Sideloadly](https://sideloadly.io/)로 설치합니다. 무료 Apple ID면 7일마다 다시 설치해야 합니다.
+- **Mac + Xcode:** `ios/scripts/build-web.sh`로 웹 빌드를 만들고, `ios/BitChord.xcodeproj`를 열어 서명한 뒤 실행합니다.
 
-#### Connectivity & Accounts
-- **Sign in with your Google account** for personalized content.
-- **Spotify integration** — connect your account to play your playlists and Liked Songs.
-- **Discord Rich Presence** — in-app login, live track/artist/album and progress.
-- **Scrobbling** to Last.fm and ListenBrainz.
-- **Pluggable sources** — add, edit, test and health-check module sources.
+자세한 순서는 [ios/README.md](ios/README.md#설치--mac--xcode-권장)에 있습니다.
 
-    </td>
-    <td width="50%" valign="top">
+## 저장소 구성
 
-#### Experience
-- **Animated album canvas** — motion artwork on the now-playing screen.
-- **Word-synced lyrics** — word/syllable-level highlighting from multiple sources.
-- **Lyrics providers** — credit to [lrc.red](https://lrc.red), [BiniLyrics](https://github.com/binimum), [BetterLyrics](https://github.com/better-lyrics/better-lyrics), [LyricsPlus](https://github.com/ibratabian17/YouLyPlus), [SimpMusic](https://github.com/maxrave-dev/SimpMusic), [Unison](https://unison.boidu.dev), [Megalobiz](https://www.megalobiz.com), [KuGou](https://www.kugou.com), [LRCLIB](https://lrclib.net) and [Genius](https://genius.com).
-- **Dynamic, artwork-driven theming** — Material palette extracted from album art.
-- **Frosted-glass UI** — Telegram-style translucent bars via Haze, Material 3 theming.
+| 브랜치 | 용도 |
+|---|---|
+| `ios` (기본) | iOS 앱. 변경은 이 브랜치로 PR을 엽니다. |
+| `main` | 원본 BitChord를 그대로 따라가는 브랜치. 직접 고치지 않습니다. |
 
-#### Controls & Tweaks
-- **Per-network audio quality** — separate quality ceilings for Wi-Fi and mobile data.
-- **Playback speed control** (0.5×–2.0×) and **skip silence**.
-- **Sleep timer** — fixed presets or "stop after this track".
-- **System equalizer** integration.
-- **Bit-perfect USB exclusive output** — sends lossless tracks to a USB DAC unchanged, at each track's own rate and bit depth. Thanks to [Mornye](https://github.com/mornyeapp/Mornye) for the reference.
-- **Stats for nerds** — codec, bit depth, sample rate, and more on the now-playing screen.
+| 위치 | 내용 |
+|---|---|
+| `ios/` | Swift 앱 셸, XcodeGen 설정(`project.yml`)과 생성된 Xcode 프로젝트, 시뮬레이터 테스트, 빌드 스크립트 |
+| `web/ios-bridge/` | 웹뷰에 주입하는 스크립트: 네이티브 프록시로 가는 네트워크 경로, 확장 프로그램 API(`browser.*`) 대체 |
+| `web/app/` | 원본 웹 플레이어. iOS에서 달라지는 곳은 `config.ios`로 갈립니다. |
+| 그 밖 | 원본 그대로입니다(Android, TV, 데스크톱, 확장, 백엔드). 이 저장소에서는 빌드하지 않습니다. |
 
-    </td>
-  </tr>
-</table>
+CI는 두 가지입니다. **iOS**는 웹 빌드, 서명 안 된 IPA, 시뮬레이터 스모크 테스트를 돌리고, **Web**은 웹 패키지 전체의 typecheck·test·build를 돌립니다. 원본의 Android·TV·데스크톱·배포·기여자 워크플로는 이 저장소의 Actions 설정에서 꺼 두었습니다(파일은 원본과 맞추려고 그대로 둡니다).
 
-</div>
+## 원본 따라가기
 
----
+```bash
+git remote add upstream https://github.com/kushagrasinghx/BitChord.git   # 처음 한 번
+git fetch upstream
+git push origin upstream/main:main            # main을 원본에 맞춘다
+git switch -c sync-upstream origin/ios
+git merge upstream/main                       # README.md가 충돌하면 이 파일 쪽을 남긴다
+ios/scripts/build-web.sh                      # 확인용 로컬 빌드
+git push -u origin sync-upstream              # 그다음 ios로 PR
+```
 
-<div align="center">
+iOS 쪽 변경은 `ios/`, `web/ios-bridge/`, 그리고 `web/app`의 `config.ios` 분기와 iOS 전용 파일 몇 개에만 있습니다.
 
-<h1><a id="download"></a>Download</h1>
+## 라이선스와 출처
 
-<a href="https://github.com/kushagrasinghx/BitChord/releases" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/supported/android/cozy.svg" alt="Download for Android" height="55"/></a>
-
-Grab the latest signed APK from the [Releases](https://github.com/kushagrasinghx/BitChord/releases) page. Sideloading requires enabling "Install unknown apps" for whichever app you download it with.
-
-
-</div>
-
----
-
-<div align="center">
-
-<h1><a id="contributing"></a>Contributing</h1>
-
-We welcome contributions to BitChord! Please review our [Contributing Guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md) before submitting a Pull Request.
-
-[**Contributing Guide**](CONTRIBUTING.md) · [**Code of Conduct**](CODE_OF_CONDUCT.md) · [**Maintainers**](MAINTAINERS.md) · [**Additional Docs**](ADDITIONAL.md)
-
-### Thanks to all contributors ❤
-
-<a href="https://github.com/kushagrasinghx/BitChord/graphs/contributors">
-  <img src="https://raw.githubusercontent.com/kushagrasinghx/BitChord/contributors/contributors.svg" />
-</a>
-
-</div>
-
----
-
-<div align="center">
-
-<h1><a id="support"></a>Support</h1>
-
-BitChord is free and always will be — if it's earned a spot in your rotation, you can chip in here:
-
-<a href="https://ko-fi.com/kushagrasinghx" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/donate/kofi-singular-alt/cozy.svg" alt="Support me on Ko-fi" height="55"/></a>
-<a href="https://paypal.me/kuxhagrasingh" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/donate/paypal-plural/cozy.svg" alt="Support us on PayPal" height="55"/></a>
-
-<br/>
-<img src="upi_support.jpg" alt="UPI Support" width="250" />
-
-</div>
-
----
-
-<div align="center">
-
-<h1><a id="disclaimer"></a>Disclaimer & Legal Notice</h1>
-
-BitChord is an independent, community-driven third-party audio player and client. It is **not** associated with Google LLC, YouTube Music, Deezer, Telegram, or any of their parent companies.
-
-* **No Media Hosting:** BitChord does not host, upload, or store copyrighted music files. It operates strictly as an interface to scan local device storage or stream media directly from public, public-facing, or user-authenticated APIs.
-* **Fair Use & API Usage:** This software is created solely for personal research, educational, and fair-use purposes. The user is entirely responsible for ensuring their usage aligns with their local copyright laws and YouTube Terms of Service.
-* **No Ad-Blocking Guarantee:** While BitChord focuses on providing a clean listening environment, it does not guarantee permanent bypasses or modifications to commercial third-party platform conditions.
-* **Copyleft:** BitChord is free software under the GPLv3. The license does not let anyone forbid others from selling or redistributing copies, but any distribution must come with the Corresponding Source under the same license.
-
-</div>
-
----
-
-<div align="center">
-
-<h1><a id="license"></a>License</h1>
-
-This project is licensed under the **GNU General Public License v3.0 (GPLv3)**. See the [LICENSE](LICENSE) file for details.
-
-</div>
+- 원본: [kushagrasinghx/BitChord](https://github.com/kushagrasinghx/BitChord), GPL-3.0. 기능 설명, Android 릴리스, 기여자, 후원은 원본 저장소에 있습니다.
+- 이 포크도 GPL-3.0입니다([LICENSE](LICENSE)).
