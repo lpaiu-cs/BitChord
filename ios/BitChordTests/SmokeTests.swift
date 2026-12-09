@@ -23,6 +23,16 @@ final class SmokeTests: XCTestCase {
         XCTAssertEqual(flag, "ios")
     }
 
+    func testDiscordSeesOneSafari() async throws {
+        // The web view says it's Safari, as the sign-in sheets do, and the bridge
+        // describes the same browser to Discord (web/ios-bridge/src/shim.ts).
+        let page = try await evaluate("return navigator.userAgent") as? String
+        let bridge = try await evaluate("return navigator.userAgent", in: controller.bridgeWorld) as? String
+        XCTAssertEqual(bridge, page, "the bridge describes another browser than the web view is")
+        XCTAssertTrue(page?.hasSuffix(" " + SheetBrowser.safariApplicationName) == true, page ?? "no answer")
+        XCTAssertTrue(page?.contains("(iPhone;") == true, page ?? "no answer")
+    }
+
     func testAppOriginIsASecureContext() async throws {
         // crypto.subtle signs the YouTube session (SAPISIDHASH) and Spotify's TOTP; randomUUID needs it too.
         let answer = try await evaluate("return [window.isSecureContext, typeof crypto.subtle, typeof crypto.randomUUID].join(',')") as? String

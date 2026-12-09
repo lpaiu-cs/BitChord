@@ -18,7 +18,8 @@ declare const __DISCORD_PRESENCE__: boolean;
  *   socket whose heartbeat went unanswered, and the replay of the last
  *   presence onto a new session. It identifies as Discord's web client, not
  *   as Android or the desktop app: the socket comes from a browser and carries
- *   the browser's own User-Agent, which an extension can't change.
+ *   the browser's own User-Agent, which an extension can't change. In the iOS
+ *   app that browser is Safari on an iPhone.
  * - Activity: DiscordRPC.updateSong (timestamps with the rate divided out,
  *   the rate tag, buttons with {song_name} variables, external-asset artwork).
  * - An MV3 worker sleeps after 30 s without events. While the socket is up, a
@@ -53,12 +54,27 @@ interface Account {
 
 // ---- Identity ------------------------------------------------------------------
 
+/**
+ * The client is whatever the User-Agent says, since the socket carries that
+ * User-Agent. Safari is the iOS app's web view (ios/BitChord/WebViewController.swift):
+ * on an iPhone, and on an iPad as either Mobile Safari or, in its desktop
+ * mode, Safari on a Mac. Chrome's and Edge's User-Agents name Safari too,
+ * but no Version/ before it.
+ */
+const APPLE_MOBILE = /\b(?:iPhone|iPad|iPod)\b/;
+const SAFARI = /\bVersion\/[\d.]+.*\bSafari\//;
+const NOT_SAFARI = /\b(?:Chrome|Chromium|CriOS|Edg|EdgiOS|Firefox|FxiOS|OPR)\//;
+
 function browserName(): string {
+  const ua = navigator.userAgent;
+  if (SAFARI.test(ua) && !NOT_SAFARI.test(ua)) return APPLE_MOBILE.test(ua) ? 'Mobile Safari' : 'Safari';
   return import.meta.env.FIREFOX ? 'Firefox' : 'Chrome';
 }
 
 function osName(): string {
   const ua = navigator.userAgent;
+  // Before Mac OS: an iPhone's User-Agent says "like Mac OS X".
+  if (APPLE_MOBILE.test(ua)) return 'iOS';
   return /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac OS X' : /Android/.test(ua) ? 'Android' : 'Linux';
 }
 
@@ -72,7 +88,8 @@ function superPropertiesBase64(): string {
       device: '',
       system_locale: navigator.language,
       browser_user_agent: navigator.userAgent,
-      browser_version: navigator.userAgent.match(/(?:Chrome|Firefox)\/([\d.]+)/)?.[1] ?? '',
+      // Safari's version is its Version/ token.
+      browser_version: navigator.userAgent.match(/(?:Chrome|Firefox|Version)\/([\d.]+)/)?.[1] ?? '',
       os_version: '',
       referrer: '',
       referring_domain: '',

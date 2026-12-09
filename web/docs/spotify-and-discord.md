@@ -64,7 +64,7 @@ All go through Pathfinder (`api-partner.spotify.com/pathfinder/v2/query`). Hashe
   - resume with replay of the last presence;
   - no resend of a presence the session already has;
   - close code 4004 ends retries.
-- **Identity.** It identifies as Discord's **web** client (`browser: Chrome`/`Firefox`), not Android or desktop, since the socket carries the browser's own User-Agent.
+- **Identity.** It identifies as Discord's **web** client (`browser: Chrome`/`Firefox`, or `Mobile Safari` on `iOS` in the iOS app), not Android or desktop, since the socket carries the browser's own User-Agent.
 - **Keeping the worker awake.** While the socket is up, an extension API call every 20 s keeps the MV3 worker from sleeping (Chrome 116+ also counts socket traffic).
 - **The card** is `DiscordRPC.updateSong`:
   - details are the title (with a `[1.25x]` rate tag), state is the artist;

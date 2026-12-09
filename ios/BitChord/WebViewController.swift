@@ -51,6 +51,9 @@ final class WebViewController: UIViewController {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.allowsAirPlayForMediaPlayback = true
         configuration.allowsPictureInPictureMediaPlayback = false
+        // Safari, as the sign-in sheets: Discord's gateway socket carries this
+        // web view's User-Agent, and the client discord.ts describes follows it.
+        configuration.applicationNameForUserAgent = SheetBrowser.safariApplicationName
 
         let content = configuration.userContentController
         if let page = Self.bundledScript("bitchord-page") {

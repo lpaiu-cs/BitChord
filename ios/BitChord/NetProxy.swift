@@ -21,8 +21,9 @@ import Foundation
 /// after redirects.
 final class NetProxy {
     /// What the requests look like by default: the desktop browser the web
-    /// player was measured in (web/docs/youtube-playback.md). The bridge's
-    /// world reports the same as its navigator.userAgent (web/ios-bridge/src/net.ts).
+    /// player was measured in (web/docs/youtube-playback.md). Discord's go out
+    /// as the web view instead, which its gateway socket can't avoid
+    /// (web/ios-bridge/src/shim.ts).
     static let desktopUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
 

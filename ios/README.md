@@ -24,6 +24,7 @@ BitChord의 웹 플레이어(`web/app`)를 iPhone 앱으로 감싼 버전입니�
 - **아직 안 됨:** "지금 듣는 중" 카운트(서버에 iOS 플랫폼이 없음).
 - **네트워크가 끊기면:** 재생 중 Wi-Fi↔셀룰러 전환이나 오래 멈춘 뒤 재개로 스트림이 실패하면, 같은 클라이언트에서 새 주소를 받아 같은 위치부터 다시 튼다(2분에 3번까지, 오프라인이면 연결을 최대 30초 기다림).
 - **계정 보호:** 앱의 로그인 쿠키는 확장 로직이 도는 브리지 world만 쓸 수 있다. 네이티브 프록시는 실행마다 만든 키가 있는 요청에만 쿠키를 붙이고, 페이지 world의 요청은 쿠키 없이, 이 기기·로컬 네트워크로는 보내지 않는다. Discord 토큰은 백업에서 제외된다.
+- **Discord에는 iPhone의 Safari로 보인다:** 로그인 시트, 앱의 웹뷰(게이트웨이 WebSocket), 접속 때 보내는 클라이언트 정보(`IDENTIFY`, `X-Super-Properties`), REST 요청이 모두 이 기기의 Safari와 같은 User-Agent를 쓴다(`SheetBrowser.safariApplicationName`, `web/ios-bridge/src/shim.ts`). WebSocket의 Origin만 `bitchord://app`이다(원본 브라우저 확장도 확장 주소로 연결한다). 사용자 토큰으로 접속하는 방식이라 Discord 약관에 어긋나고, 계정 제재 위험은 원본과 같다.
 - **한국에서는** 로그인하지 않으면 홈 피드가 "In your area, YouTube Music is only available to Premium members."로 막혀 *Couldn't load this page*가 뜹니다. 검색·재생은 로그아웃 상태로도 됩니다. 사이드바의 *Continue with Google*로 로그인하면 홈과 보관함이 열립니다.
 - **확인한 범위:** CI의 시뮬레이터 테스트(`BitChordTests`)가 실제 WKWebView에서 페이지 로드, 보안 컨텍스트(`crypto.subtle`), 브리지(content world 간 메시지, 쿠키·저장소), 프록시(POST 본문 포함), InnerTube, BotGuard까지 통과합니다. 재생 테스트는 YouTube가 GitHub 서버 주소를 "Sign in to confirm you're not a bot"으로 막아 건너뛰고, 재생 경로(AAC 파일을 `<audio>`에)는 같은 JS를 데스크톱 브라우저에서 돌려 확인했습니다.
 - **실기기에서 아직 확인 못 한 것:** iPhone에서의 재생 자체, 백그라운드에서 다음 곡으로 넘어가기(다음 곡의 player 응답을 미리 받아 두고, 곡이 끝나기 12초 전부터 백그라운드 시간을 잡아 둔다), 잠금 화면 버튼 모양, AVFoundation이 itag 140의 길이를 맞게 읽는지(알려진 길이보다 5초 넘게 재생되면 곡을 끝낸다), Google·Spotify 로그인 시트.
@@ -56,7 +57,7 @@ GitHub Actions의 **iOS** 워크플로가 서명하지 않은 `.ipa`를 만든�
 
 ## 디버깅
 
-Mac의 Safari › 개발자용 메뉴 › (iPhone 이름) › BitChord로 페이지의 콘솔·네트워크를 볼 수 있다(`isInspectable`). 곡 로그와 테스트 곡 목록은 `/debug` 페이지에 있다. 메뉴에는 없으니 그 인스펙터 콘솔에서 `location.href = '/debug'`로 연다.
+Mac의 Safari › 개발자용 메뉴 › (iPhone 이름) › BitChord로 페이지의 콘솔·네트워크를 볼 수 있다(`isInspectable`). 실기기 디버깅을 위해 릴리스 빌드에서도 일부러 켜 둔다. iPhone에서 **설정 › 앱 › Safari › 고급 › 웹 속성(Web Inspector)**을 켜고, 잠금을 푼 iPhone을 신뢰한 Mac에 연결해야 보인다. 그런 Mac에서는 앱의 쿠키와 Discord 토큰도 읽을 수 있다. 비밀번호를 입력하는 로그인 시트는 디버그 빌드에서만 보인다. 곡 로그와 테스트 곡 목록은 `/debug` 페이지에 있다. 메뉴에는 없으니 그 인스펙터 콘솔에서 `location.href = '/debug'`로 연다.
 
 ## 원본 따라가기
 

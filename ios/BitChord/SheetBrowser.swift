@@ -26,10 +26,16 @@ final class SheetBrowser {
         return inAppHosts.contains { host.range(of: $0, options: .regularExpression) != nil }
     }
 
-    /// Google turns away sign-ins from web views it recognises as embedded;
-    /// the sheets say they're Safari, as a sign-in in Safari would.
-    static let safariUserAgent =
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
+    /// Safari's end of a User-Agent, after WebKit's own start, which already
+    /// names this device and its iOS as Safari's does. Google turns away
+    /// sign-ins from web views it recognises as embedded, so the sheets say
+    /// they're Safari; the app's own web view says the same, so Discord sees
+    /// the browser that signed in (WebViewController.swift).
+    static let safariApplicationName: String = {
+        let parts = UIDevice.current.systemVersion.split(separator: ".")
+        let version = "\(parts.first ?? "18").\(parts.count > 1 ? parts[1] : "0")"
+        return "Version/\(version) Mobile/15E148 Safari/604.1"
+    }()
 
     private weak var presenter: UIViewController?
     private let cookieJar: CookieJar
@@ -132,9 +138,9 @@ final class BrowserSheet: UIViewController, UIAdaptivePresentationControllerDele
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        configuration.applicationNameForUserAgent = SheetBrowser.safariApplicationName
         let webView = WKWebView(frame: view.bounds, configuration: configuration)
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        webView.customUserAgent = SheetBrowser.safariUserAgent
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -227,9 +233,10 @@ final class PopupSheet: UIViewController, WKUIDelegate {
     let webView: WKWebView
 
     init(configuration: WKWebViewConfiguration) {
+        // WebKit's copy of the opener's, which says Safari already; said again in case.
+        configuration.applicationNameForUserAgent = SheetBrowser.safariApplicationName
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init(nibName: nil, bundle: nil)
-        webView.customUserAgent = SheetBrowser.safariUserAgent
         webView.uiDelegate = self
     }
 
