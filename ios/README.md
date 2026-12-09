@@ -32,10 +32,10 @@ BitChord의 웹 플레이어(`web/app`)를 iPhone 앱으로 감싼 버전입니�
 
 필요한 것: Xcode, Node 22 이상, Apple ID(무료 계정이면 7일마다 다시 설치, 유료 개발자 계정이면 1년).
 
-1. 이 저장소를 받고 `ios` 브랜치로:
+1. 이 저장소를 받는다(기본 브랜치가 `ios`다):
    ```bash
    git clone https://github.com/lpaiu-cs/BitChord.git
-   cd BitChord && git checkout ios
+   cd BitChord
    ```
 2. 웹 빌드를 앱에 넣을 자리(`ios/BitChord/Web`)에 만든다. pnpm이 없으면 npx로 받아 쓴다:
    ```bash
@@ -60,10 +60,6 @@ Mac의 Safari › 개발자용 메뉴 › (iPhone 이름) › BitChord로 페이
 
 ## 원본 따라가기
 
-```bash
-git fetch upstream
-git merge upstream/main     # ios 브랜치에서
-ios/scripts/build-web.sh
-```
+원본을 합치는 순서는 [저장소 README](../README.md#원본-따라가기)에 있다. `ios` 브랜치에 직접 올리지 않고 PR로 합친다.
 
 iOS 쪽 변경은 `ios/`, `web/ios-bridge/`, 그리고 `web/app`의 몇 곳(`config.ios`로 갈리는 부분)에만 있다.
