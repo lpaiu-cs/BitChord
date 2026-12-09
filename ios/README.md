@@ -22,7 +22,8 @@ BitChord의 웹 플레이어(`web/app`)를 iPhone 앱으로 감싼 버전입니�
 - **iOS에서 끔:** 크로스페이드·Automix(iOS는 media 요소 볼륨을 바꿀 수 없음), 뮤직비디오 화면(MSE 필요), Addons(데스크톱 전용 기능).
 - **아직 안 됨:** Listen Together(서버가 `bitchord://app` Origin의 WebSocket을 거절), "지금 듣는 중" 카운트(서버에 iOS 플랫폼이 없음).
 - **한국에서는** 로그인하지 않으면 홈 피드가 "In your area, YouTube Music is only available to Premium members."로 막혀 *Couldn't load this page*가 뜹니다. 검색·재생은 로그아웃 상태로도 됩니다. 사이드바의 *Continue with Google*로 로그인하면 홈과 보관함이 열립니다.
-- **실기기에서 아직 확인 못 한 것:** 백그라운드에서 다음 곡으로 넘어가기, 잠금 화면 컨트롤, Google 로그인 시트. 시뮬레이터 테스트(`BitChordTests`)는 CI에서 돕니다.
+- **확인한 범위:** CI의 시뮬레이터 테스트(`BitChordTests`)가 실제 WKWebView에서 페이지 로드, 보안 컨텍스트(`crypto.subtle`), 브리지(content world 간 메시지, 쿠키·저장소), 프록시(POST 본문 포함), InnerTube, BotGuard까지 통과합니다. 재생 테스트는 YouTube가 GitHub 서버 주소를 "Sign in to confirm you're not a bot"으로 막아 건너뛰고, 재생 경로(AAC 파일을 `<audio>`에)는 같은 JS를 데스크톱 브라우저에서 돌려 확인했습니다.
+- **실기기에서 아직 확인 못 한 것:** iPhone에서의 재생 자체, 백그라운드에서 다음 곡으로 넘어가기, 잠금 화면 컨트롤, Google 로그인 시트.
 
 ## 설치 — Mac + Xcode (권장)
 

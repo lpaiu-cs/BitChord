@@ -1,0 +1,477 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1AA8525AD28CDA45B04D385D /* NativeBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B3D5CA93FBDC0EF709A8881 /* NativeBridge.swift */; };
+		2368EA381147C34CA02CF08D /* CookieJar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CFD528B2C54A8A8D630CA06 /* CookieJar.swift */; };
+		44176610B16681180FCCBDBB /* NetProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FA9201C69E9A49C2A7332F0 /* NetProxy.swift */; };
+		62956E48F38D0D5A53AC8D97 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D21A4279040446F92F6D64E /* App.swift */; };
+		76FDC554938617754C629F58 /* BackgroundHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A743238931A1E385950100A /* BackgroundHold.swift */; };
+		9E49D64E233E699DC377D9A2 /* WebViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF005464381A8EA2F8391263 /* WebViewController.swift */; };
+		B21802BB377DA1259D254C9B /* Web in Resources */ = {isa = PBXBuildFile; fileRef = 3C493DE67A4C9101F6F33BD8 /* Web */; };
+		C20EF791B11DC19CA7996B31 /* AppSchemeHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91B2A0F985A8D4B0F4536FFE /* AppSchemeHandler.swift */; };
+		CAD696FBF4E7328FEC93D063 /* SmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA6F0C63CE0EEAE8C0942083 /* SmokeTests.swift */; };
+		DFED4D1D39289764C6D16981 /* KeyValueStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39238EB08D2746AE75ECA9DA /* KeyValueStore.swift */; };
+		F19A776E56FE0098B9E008D2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9B61E2AD63E1C484567D9281 /* Assets.xcassets */; };
+		FECCD7400A437F38647F18E4 /* SheetBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EB13331E8341FB36DD12A4D /* SheetBrowser.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		18E7CAE244112F7B4758791F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B9620F8C6EBD57159C529068 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C97EEDF1FA039DA0345B3BC6;
+			remoteInfo = BitChord;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		1FA9201C69E9A49C2A7332F0 /* NetProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetProxy.swift; sourceTree = "<group>"; };
+		2D21A4279040446F92F6D64E /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		39238EB08D2746AE75ECA9DA /* KeyValueStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyValueStore.swift; sourceTree = "<group>"; };
+		3C493DE67A4C9101F6F33BD8 /* Web */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Web; path = BitChord/Web; sourceTree = SOURCE_ROOT; };
+		5CFD528B2C54A8A8D630CA06 /* CookieJar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookieJar.swift; sourceTree = "<group>"; };
+		69C2DE2ADC7F94A1B296E634 /* BitChord.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BitChord.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		6B3D5CA93FBDC0EF709A8881 /* NativeBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeBridge.swift; sourceTree = "<group>"; };
+		7A743238931A1E385950100A /* BackgroundHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundHold.swift; sourceTree = "<group>"; };
+		8EB13331E8341FB36DD12A4D /* SheetBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetBrowser.swift; sourceTree = "<group>"; };
+		91B2A0F985A8D4B0F4536FFE /* AppSchemeHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSchemeHandler.swift; sourceTree = "<group>"; };
+		9B61E2AD63E1C484567D9281 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		CA6F0C63CE0EEAE8C0942083 /* SmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeTests.swift; sourceTree = "<group>"; };
+		D91BD7BB3E684CBBFBA695CC /* BitChordTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = BitChordTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		DF005464381A8EA2F8391263 /* WebViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewController.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		21B70D7050F800155D9F80D3 /* BitChordTests */ = {
+			isa = PBXGroup;
+			children = (
+				CA6F0C63CE0EEAE8C0942083 /* SmokeTests.swift */,
+			);
+			path = BitChordTests;
+			sourceTree = "<group>";
+		};
+		2B21B9B5CDB5F1787F6CDA88 /* BitChord */ = {
+			isa = PBXGroup;
+			children = (
+				2D21A4279040446F92F6D64E /* App.swift */,
+				91B2A0F985A8D4B0F4536FFE /* AppSchemeHandler.swift */,
+				9B61E2AD63E1C484567D9281 /* Assets.xcassets */,
+				7A743238931A1E385950100A /* BackgroundHold.swift */,
+				5CFD528B2C54A8A8D630CA06 /* CookieJar.swift */,
+				39238EB08D2746AE75ECA9DA /* KeyValueStore.swift */,
+				6B3D5CA93FBDC0EF709A8881 /* NativeBridge.swift */,
+				1FA9201C69E9A49C2A7332F0 /* NetProxy.swift */,
+				8EB13331E8341FB36DD12A4D /* SheetBrowser.swift */,
+				3C493DE67A4C9101F6F33BD8 /* Web */,
+				DF005464381A8EA2F8391263 /* WebViewController.swift */,
+			);
+			path = BitChord;
+			sourceTree = "<group>";
+		};
+		C605E1B36BA1D3515150C8EC /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				69C2DE2ADC7F94A1B296E634 /* BitChord.app */,
+				D91BD7BB3E684CBBFBA695CC /* BitChordTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		CC073F11989EB768D746FD16 = {
+			isa = PBXGroup;
+			children = (
+				2B21B9B5CDB5F1787F6CDA88 /* BitChord */,
+				21B70D7050F800155D9F80D3 /* BitChordTests */,
+				C605E1B36BA1D3515150C8EC /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		888C88F273C9088FC8610930 /* BitChordTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AE29584F2271EDF7DACDA093 /* Build configuration list for PBXNativeTarget "BitChordTests" */;
+			buildPhases = (
+				CF29942632CC05F04196FA14 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E97DE7C94AB38AA56820F033 /* PBXTargetDependency */,
+			);
+			name = BitChordTests;
+			packageProductDependencies = (
+			);
+			productName = BitChordTests;
+			productReference = D91BD7BB3E684CBBFBA695CC /* BitChordTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		C97EEDF1FA039DA0345B3BC6 /* BitChord */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 46C66E0D9AB6BA584D95B02E /* Build configuration list for PBXNativeTarget "BitChord" */;
+			buildPhases = (
+				793B865604652E2B298CD870 /* Check the web build */,
+				2B4A37411655AB562FD087E9 /* Sources */,
+				B99127896E5EC763EDD66157 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BitChord;
+			packageProductDependencies = (
+			);
+			productName = BitChord;
+			productReference = 69C2DE2ADC7F94A1B296E634 /* BitChord.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B9620F8C6EBD57159C529068 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					888C88F273C9088FC8610930 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					C97EEDF1FA039DA0345B3BC6 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 6DD0AE28AC99C9AAC3CF8F2A /* Build configuration list for PBXProject "BitChord" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = CC073F11989EB768D746FD16;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = C605E1B36BA1D3515150C8EC /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C97EEDF1FA039DA0345B3BC6 /* BitChord */,
+				888C88F273C9088FC8610930 /* BitChordTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B99127896E5EC763EDD66157 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F19A776E56FE0098B9E008D2 /* Assets.xcassets in Resources */,
+				B21802BB377DA1259D254C9B /* Web in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		793B865604652E2B298CD870 /* Check the web build */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Check the web build";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ ! -f \"${SRCROOT}/BitChord/Web/site/index.html\" ] || [ ! -f \"${SRCROOT}/BitChord/Web/bitchord-bridge.js\" ]; then\n  echo \"error: ios/BitChord/Web is missing or incomplete. Run ios/scripts/build-web.sh first (see ios/README.md).\"\n  exit 1\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		2B4A37411655AB562FD087E9 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				62956E48F38D0D5A53AC8D97 /* App.swift in Sources */,
+				C20EF791B11DC19CA7996B31 /* AppSchemeHandler.swift in Sources */,
+				76FDC554938617754C629F58 /* BackgroundHold.swift in Sources */,
+				2368EA381147C34CA02CF08D /* CookieJar.swift in Sources */,
+				DFED4D1D39289764C6D16981 /* KeyValueStore.swift in Sources */,
+				1AA8525AD28CDA45B04D385D /* NativeBridge.swift in Sources */,
+				44176610B16681180FCCBDBB /* NetProxy.swift in Sources */,
+				FECCD7400A437F38647F18E4 /* SheetBrowser.swift in Sources */,
+				9E49D64E233E699DC377D9A2 /* WebViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CF29942632CC05F04196FA14 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CAD696FBF4E7328FEC93D063 /* SmokeTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		E97DE7C94AB38AA56820F033 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C97EEDF1FA039DA0345B3BC6 /* BitChord */;
+			targetProxy = 18E7CAE244112F7B4758791F /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1311420D1F47CB6B1EB26570 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = BitChord/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.lpaiu-cs.bitchord";
+				PRODUCT_NAME = BitChord;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		1E4E32EB103D5A93404324F1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.lpaiu-cs.bitchord.tests";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BitChord.app/BitChord";
+			};
+			name = Debug;
+		};
+		1EDDD4B09F2C2C55CA31AD4C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 1.10.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		77464AC06E93A8AA67F8A5FB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 1.10.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		8278AABE7664B3026ED70FCA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.lpaiu-cs.bitchord.tests";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BitChord.app/BitChord";
+			};
+			name = Release;
+		};
+		F40756F0B594C30E2466A7F2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = BitChord/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.lpaiu-cs.bitchord";
+				PRODUCT_NAME = BitChord;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		46C66E0D9AB6BA584D95B02E /* Build configuration list for PBXNativeTarget "BitChord" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1311420D1F47CB6B1EB26570 /* Debug */,
+				F40756F0B594C30E2466A7F2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		6DD0AE28AC99C9AAC3CF8F2A /* Build configuration list for PBXProject "BitChord" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1EDDD4B09F2C2C55CA31AD4C /* Debug */,
+				77464AC06E93A8AA67F8A5FB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		AE29584F2271EDF7DACDA093 /* Build configuration list for PBXNativeTarget "BitChordTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1E4E32EB103D5A93404324F1 /* Debug */,
+				8278AABE7664B3026ED70FCA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = B9620F8C6EBD57159C529068 /* Project object */;
+}
