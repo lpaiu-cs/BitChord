@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		1AA8525AD28CDA45B04D385D /* NativeBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B3D5CA93FBDC0EF709A8881 /* NativeBridge.swift */; };
 		2368EA381147C34CA02CF08D /* CookieJar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CFD528B2C54A8A8D630CA06 /* CookieJar.swift */; };
+		3D25A512E32E075C99E181FD /* NetworkWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = E37CB58E4E00F79859097E72 /* NetworkWatch.swift */; };
 		44176610B16681180FCCBDBB /* NetProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FA9201C69E9A49C2A7332F0 /* NetProxy.swift */; };
 		62956E48F38D0D5A53AC8D97 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D21A4279040446F92F6D64E /* App.swift */; };
 		76FDC554938617754C629F58 /* BackgroundHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A743238931A1E385950100A /* BackgroundHold.swift */; };
@@ -46,6 +47,7 @@
 		CA6F0C63CE0EEAE8C0942083 /* SmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeTests.swift; sourceTree = "<group>"; };
 		D91BD7BB3E684CBBFBA695CC /* BitChordTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = BitChordTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		DF005464381A8EA2F8391263 /* WebViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewController.swift; sourceTree = "<group>"; };
+		E37CB58E4E00F79859097E72 /* NetworkWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkWatch.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -68,6 +70,7 @@
 				39238EB08D2746AE75ECA9DA /* KeyValueStore.swift */,
 				6B3D5CA93FBDC0EF709A8881 /* NativeBridge.swift */,
 				1FA9201C69E9A49C2A7332F0 /* NetProxy.swift */,
+				E37CB58E4E00F79859097E72 /* NetworkWatch.swift */,
 				8EB13331E8341FB36DD12A4D /* SheetBrowser.swift */,
 				3C493DE67A4C9101F6F33BD8 /* Web */,
 				DF005464381A8EA2F8391263 /* WebViewController.swift */,
@@ -218,6 +221,7 @@
 				DFED4D1D39289764C6D16981 /* KeyValueStore.swift in Sources */,
 				1AA8525AD28CDA45B04D385D /* NativeBridge.swift in Sources */,
 				44176610B16681180FCCBDBB /* NetProxy.swift in Sources */,
+				3D25A512E32E075C99E181FD /* NetworkWatch.swift in Sources */,
 				FECCD7400A437F38647F18E4 /* SheetBrowser.swift in Sources */,
 				9E49D64E233E699DC377D9A2 /* WebViewController.swift in Sources */,
 			);
