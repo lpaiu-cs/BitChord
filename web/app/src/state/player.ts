@@ -183,6 +183,12 @@ interface Deck {
   audio: HTMLAudioElement;
   /** The crossfade's share of the volume, 0–1. */
   gain: number;
+  /**
+   * The track its element was last given (applyTrack), with the length
+   * YouTube gave for it. While a switch is under way the element plays on
+   * with this one, though the player already shows the next.
+   */
+  holds: { videoId: string; durationSec: number } | null;
 }
 
 let decks: Deck[] | null = null;
@@ -236,6 +242,17 @@ export function getPlayhead(): { sec: number; paused: boolean } | null {
   if (audio && (!prefetching || prefetching.startPlay)) return { sec: audio.currentTime, paused: audio.paused };
   if (nowPlaying && restoredPositionSec !== null) return { sec: restoredPositionSec, paused: true };
   return null;
+}
+
+/**
+ * The playhead of the track the player shows, or null while the element in
+ * front still holds another one (a switch or a load under way), whose time
+ * would be read as this one's.
+ */
+export function getShownPlayhead(): { sec: number; paused: boolean } | null {
+  const deck = decks?.[active];
+  if (deck && (deck.engine.isLoading || deck.holds?.videoId !== usePlayer.getState().nowPlaying?.videoId)) return null;
+  return getPlayhead();
 }
 
 /** Live runtime snapshot of the active Web Audio / HTMLAudioElement graph for the Audio Pipeline dialog. */
@@ -298,9 +315,9 @@ function getDecks(): Promise<Deck[]> {
       // plays googlevideo files on the element itself, which answer only
       // requests that carry no Origin; it has no Automix to feed.
       if (!config.ios) audio.crossOrigin = 'anonymous';
-      holdAcrossGaps(audio);
       const engine = new YouTubeEngine(audio);
-      const deck: Deck = { engine, audio, gain: 1 };
+      const deck: Deck = { engine, audio, gain: 1, holds: null };
+      holdAcrossGaps(audio, { inFront: () => decks?.[active] === deck, knownSec: () => deck.holds?.durationSec ?? 0 });
       engine.onFatal = (videoId, message) => {
         if (decks?.[active] !== deck) return;
         trackLog.e(`stopped: ${message}`, videoId);
@@ -1137,6 +1154,17 @@ function prepareNextStream() {
   void decks[active]!.engine.prepare(next.track.videoId).catch(() => undefined);
 }
 
+if (config.ios) {
+  // A queue edit (Play Next, a move, shuffle, a Music Only swap) can change
+  // which track is next: prepare that one instead.
+  let preparing: ReturnType<typeof setTimeout> | undefined;
+  usePlayer.subscribe((s, prev) => {
+    if (s.queue === prev.queue && s.index === prev.index && s.repeat === prev.repeat) return;
+    clearTimeout(preparing);
+    preparing = setTimeout(prepareNextStream, 1_000);
+  });
+}
+
 /** Asks the addons about the next track ahead of time, so it starts without waiting on their search. */
 function warmNextAddonSearch() {
   const { queue, index } = usePlayer.getState();
@@ -1456,7 +1484,11 @@ async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: numb
   if (!wasPlaying) return finish();
   if (cut) {
     from.audio.pause();
-    void to.audio.play().catch((error: unknown) => trackLog.w(`play() refused: ${String(error)}`, target.videoId));
+    void to.audio.play().catch((error: unknown) => {
+      trackLog.w(`play() refused: ${String(error)}`, target.videoId);
+      // Said 'playing' above, on the strength of the last cut; it isn't.
+      if (decks?.[active] === to) usePlayer.setState({ status: 'paused' });
+    });
     return finish();
   }
   const started = performance.now();
@@ -1635,6 +1667,8 @@ function applyTrack(track: LoadedTrack, from?: Track, aliasVideoIds?: string[]) 
     loudnessDb: track.loudnessDb,
   };
   usePlayer.setState({ nowPlaying, error: null });
+  const deck = decks?.[active];
+  if (deck) deck.holds = { videoId: nowPlaying.videoId, durationSec: nowPlaying.durationSec };
   updateMediaSession(nowPlaying);
   followVideo();
 }
@@ -1696,7 +1730,9 @@ function bindElement(deck: Deck, n: number) {
     // The iOS app plays YouTube's DASH-shaped AAC file through AVFoundation,
     // which may read its length wrong and play on in silence past the end, so
     // `ended` comes late or never. Well past the length YouTube gave, it ends.
-    const known = usePlayer.getState().nowPlaying?.durationSec ?? 0;
+    // The length is the one of the track this element holds, not the one the
+    // player shows: during a switch the element still plays the last track.
+    const known = deck.engine.isLoading ? 0 : (deck.holds?.durationSec ?? 0);
     if (config.ios && known > 0 && !element.ended && !element.paused && element.currentTime > known + OVERRUN_SEC) {
       trackLog.w(`played ${Math.round(element.currentTime - known)}s past the track's ${known}s; ending it`);
       element.pause();
@@ -1846,6 +1882,17 @@ export function restoreLastPlayback({
   }));
   updateMediaSession(nowPlaying);
   return true;
+}
+
+/** The order shuffle came from (entry ids and their places), for keeping across a restart (iosPlaybackSync.ts). */
+export function getCanonicalOrder(): [string, number][] | null {
+  return canonical ? [...canonical] : null;
+}
+
+/** Puts back a whole queue kept across a restart, once restoreLastPlayback has put up its track. */
+export function restoreQueue(queue: QueueEntry[], index: number, order: [string, number][] | null): void {
+  canonical = order ? new Map(order) : null;
+  usePlayer.setState({ queue, index });
 }
 
 /**

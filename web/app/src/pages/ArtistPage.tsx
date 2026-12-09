@@ -23,7 +23,7 @@ import { requestAppleAccess, useAppleArtistArt, useUngrantedAppleOrigins, type A
 import { resolveMotionPlacement } from '@/data/apple/motion';
 import { useAppleSettings } from '@/data/apple/motionArt';
 import { useArtistSignature, usePreparedSignatureSrc, type ArtistSignature } from '@/data/artistSignature';
-import { metered, useReducedMotion } from '@/data/spotify/canvas';
+import { useMetered, useReducedMotion } from '@/data/spotify/canvas';
 import { albumQuery, playlistQuery, useArtist, useYouTubeReady } from '@/data/music/queries';
 import type { BrowseLink, MusicItem, Shelf, Track } from '@/data/music/types';
 import type { QueueSource } from '@/playback/queue/timeline';
@@ -388,6 +388,7 @@ export default function ArtistPage() {
   const appleUngranted = useUngrantedAppleOrigins();
   const motionEnabled = useAppleSettings((s) => s.motion);
   const reducedMotion = useReducedMotion();
+  const meteredLink = useMetered();
   const covered = useUi((s) => s.fullScreen);
   const isDarkTheme = useIsDarkTheme();
   const [motionAspect, setMotionAspect] = useState<number | null>(null);
@@ -395,7 +396,7 @@ export default function ArtistPage() {
   const [heroContainerSize, setHeroContainerSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [ytHeroSize, setYtHeroSize] = useState<{ url: string; width: number; height: number } | null>(null);
   const [appleHeroSize, setAppleHeroSize] = useState<{ url: string; width: number; height: number } | null>(null);
-  const allowMotion = motionEnabled && !reducedMotion && !metered();
+  const allowMotion = motionEnabled && !reducedMotion && !meteredLink;
 
   useEffect(() => {
     if (!heroEl) return;

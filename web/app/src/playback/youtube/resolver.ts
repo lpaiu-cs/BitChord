@@ -72,6 +72,8 @@ export interface ResolvedPlayer {
   yt: Innertube;
   /** Asked as the signed-in user, through the extension. */
   signed: boolean;
+  /** Asked for ahead of time (resolveAhead), possibly from another network. */
+  prefetched?: boolean;
 }
 
 // ---- Verdicts and exclusions ----------------------------------------------------
@@ -155,6 +157,7 @@ export function clientsFor(videoId: string, signed = false): PlayerClientName[] 
 export function onSessionChanged() {
   unplayable.clear();
   excluded.clear();
+  forgetAhead();
 }
 
 // ---- The player request ------------------------------------------------------
@@ -222,8 +225,23 @@ export function resolveAhead(yt: Innertube, videoId: string): void {
   if (ahead?.videoId === videoId && Date.now() - ahead.at < AHEAD_TTL_MS) return;
   ahead = null;
   const answer = resolvePlayer(yt, videoId);
-  answer.catch(() => undefined);
-  ahead = { videoId, at: Date.now(), answer };
+  const asked = { videoId, at: Date.now(), answer };
+  // A failed answer isn't kept: the next preparation asks again.
+  answer.catch(() => {
+    if (ahead === asked) ahead = null;
+  });
+  ahead = asked;
+}
+
+/** Drops the answer asked for ahead: its stream URLs are bound to the address it was asked from. */
+export function forgetAhead(): void {
+  ahead = null;
+}
+
+if (config.ios && typeof window !== 'undefined') {
+  // The app's NetworkWatch reports a new path as the connection's `change` (web/ios-bridge/src/page.ts).
+  (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener('change', forgetAhead);
+  addEventListener('online', forgetAhead);
 }
 
 /**
@@ -249,7 +267,7 @@ export async function resolvePlayer(
       try {
         const resolved = await taken.answer;
         trackLog.d(`${resolved.client} answered ahead of time`, videoId);
-        return resolved;
+        return { ...resolved, prefetched: true };
       } catch {
         // Asked again below, as if it never had been.
       }

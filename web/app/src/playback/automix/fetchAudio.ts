@@ -89,10 +89,10 @@ async function resolveAudioUrl(
   );
   const pick = (mime: string) =>
     audio.filter((f) => f.mime_type.startsWith(mime)).sort((a, b) => b.bitrate - a.bitrate)[0];
-  // The iOS app saves AAC (.m4a): Files and Music on an iPhone can't play WebM.
-  const [first, second] = config.ios ? ['audio/mp4', 'audio/webm'] : ['audio/webm', 'audio/mp4'];
-  const format = (itag !== undefined ? audio.find((f) => f.itag === itag) : undefined) ?? pick(first) ?? pick(second);
-  if (!format) throw new Error('no direct audio URL (SABR only)');
+  // The iOS app saves AAC (.m4a) or nothing: Files and Music on an iPhone can't play WebM.
+  const order = config.ios ? ['audio/mp4'] : ['audio/webm', 'audio/mp4'];
+  const format = (itag !== undefined ? audio.find((f) => f.itag === itag) : undefined) ?? order.map(pick).find(Boolean);
+  if (!format) throw new Error(config.ios && audio.length ? 'no AAC copy of this track' : 'no direct audio URL (SABR only)');
   if (itag !== undefined && format.itag !== itag) throw new Error('the format changed between requests');
 
   const url = new URL(await format.decipher(yt.session.player));

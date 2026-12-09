@@ -4,6 +4,7 @@ import { PillLoader } from '@/components/PillLoader';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { preloadFullScreenPlayer } from './fullScreenLoader';
+import { usePhoneLayout } from './usePhoneLayout';
 import { useScrubber } from './useScrubber';
 
 const button = 'grid size-11 shrink-0 place-items-center rounded-full text-primary disabled:opacity-40';
@@ -19,14 +20,20 @@ export function MobilePlayerBar() {
   const nowPlaying = usePlayer((s) => s.nowPlaying);
   const playing = usePlayer((s) => s.status === 'playing');
   const loading = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
+  // Why a track stopped: the pill's LCD says it on wider screens, and this bar is all a phone has.
+  const error = usePlayer((s) => (s.status === 'error' ? s.error : null));
   const hasNext = usePlayer((s) => s.index + 1 < s.queue.length || s.repeat !== 'off' || (s.autoplay && s.index >= 0));
   const nextPulse = usePlayer((s) => s.nextPulse);
   const fullScreenClosed = useUi((s) => s.fullScreenPhase === 'closed');
+  // The drawer's last rows (sign-in, Settings) sit where the bar is, and the
+  // drawer can't rise above it from inside the page's scaled layer.
+  const drawerOpen = useUi((s) => s.drawerOpen);
   const setFullScreen = useUi((s) => s.setFullScreen);
+  const phone = usePhoneLayout();
   const { togglePlay, next } = usePlayer.getState();
-  const { bar } = useScrubber(!fullScreenClosed);
+  const { bar } = useScrubber(!fullScreenClosed || !phone || drawerOpen);
 
-  if (!nowPlaying) return null;
+  if (!nowPlaying || drawerOpen) return null;
   return (
     <div
       className={`absolute inset-x-2 bottom-2 z-[calc(var(--z-web-chrome)-1)] sm:hidden ${fullScreenClosed ? '' : 'invisible'}`}
@@ -45,7 +52,13 @@ export function MobilePlayerBar() {
           </span>
           <span className="flex min-w-0 flex-col">
             <span className="truncate type-body-emphasized text-primary">{nowPlaying.title}</span>
-            <span className="truncate type-callout text-secondary">{nowPlaying.artist}</span>
+            {error ? (
+              <span className="truncate type-callout text-key" role="status">
+                {error}
+              </span>
+            ) : (
+              <span className="truncate type-callout text-secondary">{nowPlaying.artist}</span>
+            )}
           </span>
         </button>
         <button className={button} aria-label={loading ? 'Loading' : playing ? 'Pause' : 'Play'} onClick={togglePlay}>

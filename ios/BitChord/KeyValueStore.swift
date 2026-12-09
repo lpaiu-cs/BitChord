@@ -13,6 +13,16 @@ final class KeyValueStore {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         file = folder.appendingPathComponent("bitchord-extension.json")
+        // A file an earlier build wrote may not be kept out of backups yet.
+        if FileManager.default.fileExists(atPath: file.path) { Self.keepOutOfBackups(file) }
+    }
+
+    /// It holds sign-in tokens (Discord's): they stay on this device, out of iCloud and computer backups.
+    private static func keepOutOfBackups(_ file: URL) {
+        var url = file
+        var resource = URLResourceValues()
+        resource.isExcludedFromBackup = true
+        try? url.setResourceValues(resource)
     }
 
     private func load() -> [String: Any] {
@@ -26,15 +36,14 @@ final class KeyValueStore {
         return loaded
     }
 
-    private func save(_ next: [String: Any]) {
+    /// On disk first, then in memory: a write that fails changes nothing, and
+    /// the caller hears of it (a disconnect that didn't stick would come back
+    /// with the next launch).
+    private func save(_ next: [String: Any]) throws {
+        let data = try JSONSerialization.data(withJSONObject: next)
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        Self.keepOutOfBackups(file)
         values = next
-        guard let data = try? JSONSerialization.data(withJSONObject: next) else { return }
-        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        // It holds sign-in tokens (Discord's): they stay on this device, out of iCloud and computer backups.
-        var url = file
-        var resource = URLResourceValues()
-        resource.isExcludedFromBackup = true
-        try? url.setResourceValues(resource)
     }
 
     /// The stored values for [keys]; every value when [keys] is nil.
@@ -46,19 +55,19 @@ final class KeyValueStore {
         return found
     }
 
-    func set(_ items: [String: Any]) {
+    func set(_ items: [String: Any]) throws {
         var next = load()
         for (key, value) in items { next[key] = value }
-        save(next)
+        try save(next)
     }
 
-    func remove(_ keys: [String]) {
+    func remove(_ keys: [String]) throws {
         var next = load()
         for key in keys { next.removeValue(forKey: key) }
-        save(next)
+        try save(next)
     }
 
-    func clear() {
-        save([:])
+    func clear() throws {
+        try save([:])
     }
 }

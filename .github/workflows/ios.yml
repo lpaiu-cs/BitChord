@@ -49,12 +49,14 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - name: Typecheck the web packages
+      - name: Typecheck and unit-test the web packages
         working-directory: web
         run: |
           pnpm install --frozen-lockfile
           pnpm --dir app typecheck
           pnpm --dir ios-bridge typecheck
+          pnpm --dir ios-bridge test
+          pnpm --dir app test
 
       - name: Build the site and the injected scripts
         run: ios/scripts/build-web.sh

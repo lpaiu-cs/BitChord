@@ -1,16 +1,8 @@
 import { Download } from 'lucide-react';
-import { config } from '@/config';
 import { PageHeader } from '@/components/PageHeader';
-import { setDownloadSettings, useDownloadSettings, type DownloadQuality } from '@/playback/download';
+import { DOWNLOAD_QUALITIES, setDownloadSettings, useDownloadSettings, type DownloadQuality } from '@/playback/download';
 import { Select } from '@/components/Select';
 import { settingsUi } from './settingsStyles';
-
-const QUALITIES = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'high', label: 'High (YouTube)' },
-  // Addons run in the desktop app only.
-  ...(config.desktop ? [{ value: 'lossless', label: 'Lossless (addons)' }] : []),
-];
 
 /** Downloads: which copy a saved song is. */
 export default function DownloadsSettingsPage() {
@@ -26,7 +18,7 @@ export default function DownloadsSettingsPage() {
               <Download size={18} />
             </span>
             <span className={settingsUi.rowLabel}>Download Quality</span>
-            <Select label="Download Quality" value={quality} options={QUALITIES} onChange={(value) => setDownloadSettings({ quality: value as DownloadQuality })} />
+            <Select label="Download Quality" value={quality} options={DOWNLOAD_QUALITIES} onChange={(value) => setDownloadSettings({ quality: value as DownloadQuality })} />
           </label>
         </section>
       </div>

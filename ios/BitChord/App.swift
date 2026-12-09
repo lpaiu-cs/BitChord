@@ -10,14 +10,27 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
-        // Playback, not ambient: the music keeps going with the screen locked
-        // or the silent switch on (with UIBackgroundModes: audio in Info.plist).
+        Self.setUpAudioSession()
+        // iOS resets the audio session when its media services restart, back
+        // to a category that stops with the screen lock: set it again. A call
+        // or Siri pausing the music is WebKit's to handle (it pauses and, when
+        // iOS says so, resumes the element), so nothing more is done here.
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { _ in Self.setUpAudioSession() }
+        return true
+    }
+
+    /// Playback, not ambient: the music keeps going with the screen locked
+    /// or the silent switch on (with UIBackgroundModes: audio in Info.plist).
+    private static func setUpAudioSession() {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         } catch {
             NSLog("BitChord: setting the audio session category failed: \(error)")
         }
-        return true
     }
 
     func application(

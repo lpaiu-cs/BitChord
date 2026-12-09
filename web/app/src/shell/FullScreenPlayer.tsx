@@ -336,6 +336,7 @@ export function FullScreenPlayer() {
   const { pathname } = useLocation();
   const openedAt = useRef(pathname);
   const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
+  const playError = usePlayer((s) => (s.status === 'error' ? s.error : null));
   const fullScreenPhase = useUi((s) => s.fullScreenPhase);
   const fullScreenTheme = useUi((s) => s.fullScreenTheme);
   const modalOpen = useUi((s) => s.modalDepth > 0);
@@ -941,6 +942,12 @@ export function FullScreenPlayer() {
                 </PageLink>
                 {track?.explicit && <ExplicitBadge size={14} />}
               </div>
+              {/* Why it stopped: on a phone the pill's LCD, which says it, is hidden. */}
+              {playError && (
+                <span className="truncate type-callout text-key" role="status">
+                  {playError}
+                </span>
+              )}
               <span className="truncate type-title-3 text-secondary">
                 {artist && <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={pageLink} />}
                 {artist && album?.name && (

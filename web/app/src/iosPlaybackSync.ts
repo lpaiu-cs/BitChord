@@ -1,45 +1,83 @@
 import { useEffect } from 'react';
 import { config } from '@/config';
 import type { QueueEntry } from '@/playback/queue/timeline';
-import { getPlayhead, restoreLastPlayback, usePlayer } from '@/state/player';
+import { getCanonicalOrder, getShownPlayhead, restoreLastPlayback, restoreQueue, usePlayer } from '@/state/player';
 
-const KEY = 'bitchord:ios:playback';
-const SAVE_INTERVAL_MS = 5_000;
-/** How much of the queue is kept around the playing track. */
-const KEEP_BEFORE = 50;
-const KEEP_AFTER = 200;
+/** The whole queue, written when it changes. */
+const QUEUE_KEY = 'bitchord:ios:queue';
+/** Where in the playing track, written often: small on purpose. */
+const PLACE_KEY = 'bitchord:ios:place';
+/** The first build's single record (a trimmed queue and the position); read once, then dropped. */
+const OLD_KEY = 'bitchord:ios:playback';
+const PLACE_INTERVAL_MS = 5_000;
+const QUEUE_DELAY_MS = 1_000;
 
 interface SavedQueue {
   queue: QueueEntry[];
   index: number;
+  /** The order shuffle came from (player.ts `canonical`), so turning it off still works. */
+  canonical: [string, number][] | null;
+}
+
+interface SavedPlace {
+  entryId: string;
   positionSec: number;
 }
 
-function read(): SavedQueue | null {
+function readJson(key: string): unknown {
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null') as SavedQueue | null;
-    if (!saved || !Array.isArray(saved.queue) || !Number.isInteger(saved.index)) return null;
-    if (!saved.queue[saved.index]?.track?.videoId) return null;
-    return saved;
+    return JSON.parse(localStorage.getItem(key) ?? 'null');
   } catch {
     return null;
   }
 }
 
-function save(): void {
-  const { queue, index, nowPlaying } = usePlayer.getState();
-  if (!nowPlaying || !queue[index]) return;
-  const start = Math.max(0, index - KEEP_BEFORE);
-  const saved: SavedQueue = {
-    queue: queue.slice(start, index + 1 + KEEP_AFTER),
-    index: index - start,
-    positionSec: getPlayhead()?.sec ?? 0,
-  };
+function write(key: string, value: unknown): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(saved));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // Storage full: the last good copy stays.
   }
+}
+
+function validQueue(value: unknown): SavedQueue | null {
+  const saved = value as Partial<SavedQueue> | null;
+  if (!saved || !Array.isArray(saved.queue) || !Number.isInteger(saved.index)) return null;
+  if (!saved.queue[saved.index!]?.track?.videoId) return null;
+  return { queue: saved.queue, index: saved.index!, canonical: Array.isArray(saved.canonical) ? saved.canonical : null };
+}
+
+function readSaved(): { saved: SavedQueue; positionSec: number } | null {
+  const saved = validQueue(readJson(QUEUE_KEY));
+  if (saved) {
+    const place = readJson(PLACE_KEY) as Partial<SavedPlace> | null;
+    const here = place?.entryId === saved.queue[saved.index]!.entryId && typeof place.positionSec === 'number';
+    return { saved, positionSec: here ? place.positionSec! : 0 };
+  }
+  const old = readJson(OLD_KEY) as { queue?: unknown; index?: unknown; positionSec?: unknown } | null;
+  const migrated = validQueue(old && { queue: old.queue, index: old.index, canonical: null });
+  return migrated ? { saved: migrated, positionSec: typeof old?.positionSec === 'number' ? old.positionSec : 0 } : null;
+}
+
+function saveQueue(): void {
+  const { queue, index } = usePlayer.getState();
+  if (!queue[index]) return;
+  write(QUEUE_KEY, { queue, index, canonical: getCanonicalOrder() } satisfies SavedQueue);
+}
+
+function savePlace(): void {
+  const { queue, index } = usePlayer.getState();
+  const entry = queue[index];
+  if (!entry) return;
+  const head = getShownPlayhead();
+  if (!head) {
+    // A switch or load under way: the element's time is another track's. A
+    // new track counts from the top; the same one keeps what was written.
+    if ((readJson(PLACE_KEY) as Partial<SavedPlace> | null)?.entryId === entry.entryId) return;
+    write(PLACE_KEY, { entryId: entry.entryId, positionSec: 0 } satisfies SavedPlace);
+    return;
+  }
+  write(PLACE_KEY, { entryId: entry.entryId, positionSec: head.sec } satisfies SavedPlace);
 }
 
 /**
@@ -47,27 +85,50 @@ function save(): void {
  * backgrounded app's web process when it wants the memory, and the page
  * comes back empty; the desktop app keeps the same in its own files
  * (desktopPlaybackSync.ts). Restored paused, and nothing loads until play.
+ *
+ * The queue is written whole when it changes; the place in the track every
+ * few seconds while playing, at a pause, and when the app goes away.
  */
 export function useIosPlaybackSync(): void {
   useEffect(() => {
     if (!config.ios) return;
-    const saved = read();
-    if (saved) {
+    const restored = readSaved();
+    if (restored) {
+      const { saved, positionSec } = restored;
       const entry = saved.queue[saved.index]!;
-      if (restoreLastPlayback({ track: entry.track, positionSec: saved.positionSec, source: entry.source })) {
-        usePlayer.setState({ queue: saved.queue, index: saved.index });
+      if (restoreLastPlayback({ track: entry.track, positionSec, source: entry.source })) {
+        restoreQueue(saved.queue, saved.index, saved.canonical);
       }
     }
-    const timer = setInterval(save, SAVE_INTERVAL_MS);
+    localStorage.removeItem(OLD_KEY);
+
+    let queueTimer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = usePlayer.subscribe((s, prev) => {
+      if (s.queue !== prev.queue || s.index !== prev.index) {
+        clearTimeout(queueTimer);
+        queueTimer = setTimeout(saveQueue, QUEUE_DELAY_MS);
+      }
+      if (s.index !== prev.index || (s.status === 'paused' && prev.status !== 'paused')) savePlace();
+    });
+    const placeTimer = setInterval(() => {
+      if (usePlayer.getState().status === 'playing') savePlace();
+    }, PLACE_INTERVAL_MS);
+    const saveAll = () => {
+      clearTimeout(queueTimer);
+      saveQueue();
+      savePlace();
+    };
     const onHidden = () => {
-      if (document.visibilityState === 'hidden') save();
+      if (document.visibilityState === 'hidden') saveAll();
     };
     document.addEventListener('visibilitychange', onHidden);
-    addEventListener('pagehide', save);
+    addEventListener('pagehide', saveAll);
     return () => {
-      clearInterval(timer);
+      unsubscribe();
+      clearTimeout(queueTimer);
+      clearInterval(placeTimer);
       document.removeEventListener('visibilitychange', onHidden);
-      removeEventListener('pagehide', save);
+      removeEventListener('pagehide', saveAll);
     };
   }, []);
 }

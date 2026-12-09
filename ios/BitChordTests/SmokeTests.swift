@@ -146,7 +146,8 @@ final class SmokeTests: XCTestCase {
             XCTAssertFalse(log.contains("autoplay was blocked"), "loaded, but WebKit wouldn't start it:\n\(log)")
             return
         }
-        if log.range(of: "not a bot|LOGIN_REQUIRED|confirm you", options: .regularExpression) != nil {
+        // Only the bot check is about this machine; any other refusal is a finding.
+        if log.range(of: "not a bot", options: .regularExpression) != nil {
             throw XCTSkip("YouTube refused this machine's address:\n\(log)")
         }
         XCTFail("no track started within 90 s:\n\(log)")
@@ -211,5 +212,35 @@ final class SmokeTests: XCTestCase {
             """) as? String
         let data = Data((answer ?? "{}").utf8)
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+}
+
+/// The app's own helpers, without the page.
+@MainActor
+final class HelperTests: XCTestCase {
+    func testDownloadNamesStaySafe() {
+        XCTAssertEqual(WebViewController.fileName(from: "Artist - Song.m4a"), "Artist - Song.m4a")
+        XCTAssertEqual(WebViewController.fileName(from: "a/b:c.m4a"), "a-b-c.m4a")
+        // An untitled song, or one titled with dots: still a named .m4a, not a hidden file.
+        XCTAssertEqual(WebViewController.fileName(from: ".m4a"), "BitChord download.m4a")
+        XCTAssertEqual(WebViewController.fileName(from: "....m4a"), "BitChord download.m4a")
+        // An extension too long to be one used to leave no room for the name (and crashed).
+        let long = "x." + String(repeating: "e", count: 300)
+        let name = WebViewController.fileName(from: long)
+        XCTAssertLessThanOrEqual(name.utf8.count, 240)
+        XCTAssertFalse(name.isEmpty)
+        let title = String(repeating: "가", count: 200) + ".m4a"
+        XCTAssertTrue(WebViewController.fileName(from: title).hasSuffix(".m4a"))
+        XCTAssertLessThanOrEqual(WebViewController.fileName(from: title).utf8.count, 240)
+    }
+
+    func testTheProxyKnowsLocalAddresses() {
+        for local in ["http://localhost/", "http://localhost./", "http://127.1/", "http://0x7f000001/", "http://2130706433/",
+                      "http://192.168.0.1/", "http://[::1]/", "http://[fe80::1%25en0]/", "http://printer.local/"] {
+            XCTAssertTrue(NetProxy.isLocal(URL(string: local)!), local)
+        }
+        for remote in ["https://music.youtube.com/", "https://8.8.8.8/", "https://[2001:4860:4860::8888]/"] {
+            XCTAssertFalse(NetProxy.isLocal(URL(string: remote)!), remote)
+        }
     }
 }

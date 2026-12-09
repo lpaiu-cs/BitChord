@@ -1,6 +1,7 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { useUi } from '@/state/ui';
 import { UpNext } from './UpNext';
+import { usePhoneLayout } from './usePhoneLayout';
 
 // am-lyrics is large; it loads the first time the panel opens (prompt §3).
 const LyricsPanel = lazy(() => import('./LyricsPanel').then((m) => ({ default: m.LyricsPanel })));
@@ -10,6 +11,12 @@ export function SidePanel({ suppressed = false }: { suppressed?: boolean }) {
   const panel = useUi((s) => s.sidePanel);
   // Hidden under the full-screen player, which has its own lyrics: one am-lyrics at a time.
   const fullScreen = useUi((s) => s.fullScreen);
+  // Narrowed to a phone's width (an iPad's Split View, a turned device), the
+  // panel fills the window while the pill that toggles it hides: it closes.
+  const phone = usePhoneLayout();
+  useEffect(() => {
+    if (phone) useUi.getState().closeSidePanel();
+  }, [phone]);
   if (!panel || fullScreen || suppressed) return null;
 
   return (

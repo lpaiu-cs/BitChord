@@ -22,10 +22,27 @@ export function useReducedMotion(): boolean {
   );
 }
 
-/** Save-Data, or a cellular link where the browser says so (Network Information API, Chromium only). */
+type Connection = EventTarget & { saveData?: boolean; type?: string };
+const connection = (): Connection | undefined =>
+  typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { connection?: Connection }).connection;
+
+/** Save-Data, or a cellular link where the browser says so (Network Information API: Chromium, and the iOS app's own). */
 export function metered(): boolean {
-  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; type?: string } }).connection;
-  return !!connection?.saveData || connection?.type === 'cellular';
+  const link = connection();
+  return !!link?.saveData || link?.type === 'cellular';
+}
+
+/** metered(), followed: a move from Wi-Fi to cellular stops a clip already playing. */
+export function useMetered(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const link = connection();
+      link?.addEventListener?.('change', onChange);
+      return () => link?.removeEventListener?.('change', onChange);
+    },
+    metered,
+    () => false,
+  );
 }
 
 /**
@@ -38,7 +55,7 @@ export function useCanvas(): string | null {
   const enabled = useSpotifySettings((s) => s.canvas);
   const still = useReducedMotion();
   const track = usePlayer((s) => s.nowPlaying);
-  const allowed = signedIn && enabled && !still && !metered();
+  const allowed = signedIn && enabled && !still && !useMetered();
   const query = useQuery({
     queryKey: ['spotify', 'data', 'canvas', track?.videoId ?? ''],
     queryFn: () => fetchCanvas(track!),

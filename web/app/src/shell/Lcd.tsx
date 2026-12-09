@@ -15,6 +15,7 @@ import { useHasVideo } from '@/state/video';
 import { albumPageFor, artistPageFor } from './nowPlayingLinks';
 import { MixWindowHighlight } from './NerdStats';
 import { QualityBadge } from './QualityBadge';
+import { usePhoneLayout } from './usePhoneLayout';
 import { useScrubber } from './useScrubber';
 
 // The title and each artist: plain until hovered, then underlined on their own.
@@ -205,8 +206,10 @@ const time =
  */
 function Progress() {
   // Pause the miniplayer's rAF scrubber while the full-screen player is open; resume as soon as it starts closing.
+  // On a phone the pill is hidden altogether (MobilePlayerBar has its own line).
   const fullScreenOpen = useUi((s) => s.fullScreenPhase === 'open');
-  const { bar, elapsed, remaining, dragging, handlers } = useScrubber(fullScreenOpen);
+  const phone = usePhoneLayout();
+  const { bar, elapsed, remaining, dragging, handlers } = useScrubber(fullScreenOpen || phone);
   return (
     // The hit area: taller than the 2px line it carries.
     <div

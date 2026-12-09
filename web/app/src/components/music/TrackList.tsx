@@ -116,10 +116,15 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
       data-current={current || undefined}
       data-unavailable={unavailable}
       title={unavailable === 'matching' ? 'Looking for this on YouTube Music…' : unavailable === 'missing' ? 'Not found on YouTube Music' : undefined}
-      onDoubleClick={onPlay}
+      onDoubleClick={(e) => {
+        // On a touch screen the first tap already played it (below); the second would pause it again.
+        if (!isCoarsePointer()) onPlay();
+        else e.preventDefault();
+      }}
       // A tap on a touch screen, where a double tap zooms instead; links and buttons in the row keep their own.
+      // A quick second tap (detail 2) is the same gesture, not a pause.
       onClick={(e) => {
-        if (isCoarsePointer() && !(e.target as Element).closest('a, button')) onPlay();
+        if (isCoarsePointer() && e.detail <= 1 && !(e.target as Element).closest('a, button')) onPlay();
       }}
     >
       <div className={`${cell} gap-3`}>

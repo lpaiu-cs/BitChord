@@ -28,10 +28,17 @@ interface DownloadSettings {
 
 const PREFS_KEY = 'bitchord:downloads';
 
+/** The qualities this build offers, and so the ones a saved setting may be: the iOS app has no addons to ask for a lossless copy. */
+export const DOWNLOAD_QUALITIES: { value: DownloadQuality; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'high', label: 'High (YouTube)' },
+  ...(config.ios ? [] : [{ value: 'lossless' as const, label: 'Lossless (addons)' }]),
+];
+
 function loadSettings(): DownloadSettings {
   try {
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Partial<DownloadSettings>;
-    const quality = saved.quality === 'high' || saved.quality === 'lossless' ? saved.quality : 'auto';
+    const quality = DOWNLOAD_QUALITIES.find((q) => q.value === saved.quality)?.value ?? 'auto';
     return { quality };
   } catch {
     return { quality: 'auto' };
@@ -140,14 +147,15 @@ async function save(name: string, ext: string, bytes: Uint8Array): Promise<void>
   link.download = `${name}.${ext}`;
   if (config.ios) {
     // The iOS app saves it to Files › On My iPhone › BitChord and says when it has.
-    const saved = iosSaved();
+    const saved = iosSaved(url);
     document.body.append(link);
     link.click();
     link.remove();
     const ok = await saved;
     URL.revokeObjectURL(url);
-    if (ok === false) throw new Error('the app couldn’t save the file');
-    toast(ok ? `Saved “${name}” to Files › BitChord` : `Downloaded “${name}”`);
+    if (ok === null) throw new UnconfirmedSave(`the app never said whether “${name}” was saved`);
+    if (!ok) throw new Error('the app couldn’t save the file');
+    toast(`Saved “${name}” to Files › BitChord`);
     return;
   }
   link.click();
@@ -155,25 +163,34 @@ async function save(name: string, ext: string, bytes: Uint8Array): Promise<void>
   toast(`Downloaded “${name}”`);
 }
 
-/** Saves in flight in the iOS app, oldest first: the app reports each one as it finishes. */
-const iosPending: ((ok: boolean | null) => void)[] = [];
+/** The iOS app heard nothing about a file it was handed: maybe saved, maybe not. */
+class UnconfirmedSave extends Error {}
+
+/**
+ * Saves in flight in the iOS app, by the blob URL each was handed over as:
+ * the app reports each by the same URL (WebViewController.swift), in
+ * whatever order they finish.
+ */
+const iosPending = new Map<string, (ok: boolean | null) => void>();
 if (config.ios) {
   addEventListener('bitchord:download', (event) => {
-    iosPending.shift()?.((event as CustomEvent<{ ok: boolean }>).detail?.ok === true);
+    const detail = (event as CustomEvent<{ ok?: boolean; url?: string | null }>).detail;
+    // A URL WebKit reports some other way than it was given: the one save waiting is the one.
+    const settle = iosPending.get(detail?.url ?? '') ?? (iosPending.size === 1 ? [...iosPending.values()][0] : undefined);
+    settle?.(detail?.ok === true);
   });
 }
 
-/** Whether the iOS app saved the next file it's handed; null if it never said (after a minute). */
-function iosSaved(): Promise<boolean | null> {
+/** Whether the iOS app saved the file handed to it at [url]; null if it never said (after a minute). */
+function iosSaved(url: string): Promise<boolean | null> {
   return new Promise((resolve) => {
     const settle = (ok: boolean | null) => {
       clearTimeout(timer);
-      const at = iosPending.indexOf(settle);
-      if (at >= 0) iosPending.splice(at, 1);
+      iosPending.delete(url);
       resolve(ok);
     };
     const timer = setTimeout(() => settle(null), 60_000);
-    iosPending.push(settle);
+    iosPending.set(url, settle);
   });
 }
 
@@ -212,7 +229,7 @@ export async function downloadTrack(track: Track): Promise<void> {
     trackLog.i(`download: saved ${(file.bytes.byteLength / 1048576).toFixed(1)} MB .${file.ext}`, id);
   } catch (error) {
     trackLog.e(`download failed: ${String(error)}`, id);
-    toast('Couldn’t download this song');
+    toast(error instanceof UnconfirmedSave ? `Couldn’t confirm “${track.title}” was saved. Check Files › BitChord.` : 'Couldn’t download this song');
   } finally {
     setProgress(id, null);
   }

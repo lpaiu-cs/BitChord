@@ -177,6 +177,11 @@ export class YouTubeEngine {
   /** Optional dual-deck equal-power crossfade hook for upgrading seamlessly from normal to lossless. */
   onMergeSource: ((videoId: string, meta: TrackMeta, stream: ResolvedAddonStream) => Promise<SourceMergeResult>) | null = null;
 
+  /** A load is under way: the element may still be playing the track before it. */
+  get isLoading(): boolean {
+    return this.loading;
+  }
+
   constructor(audio: HTMLAudioElement) {
     this.audio = audio;
     // Opus (itag 251) when the browser can decode it in MSE, AAC (140)
@@ -242,6 +247,8 @@ export class YouTubeEngine {
   /** Pays the cold costs before the first tap (InnerTubeXResolver.warm): the session, the player script, BotGuard. */
   async warm(): Promise<void> {
     this.yt ??= await getInnertube();
+    // The iOS app's only client, VISIONOS, takes no BotGuard token.
+    if (config.ios) return;
     await botguard.init().catch((error: unknown) => trackLog.w(`BotGuard warm-up failed: ${String(error)}`));
   }
 
@@ -288,7 +295,7 @@ export class YouTubeEngine {
       this.proxyMedia = false;
       this.addonPlaying = null;
       this.yt ??= await timed('InnerTube session', videoId, getInnertube);
-      void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed: ${String(error)}`, videoId));
+      if (!config.ios) void botguard.init().catch((error: unknown) => trackLog.w(`BotGuard init failed: ${String(error)}`, videoId));
 
       const skip = new Set<PlayerClientName>();
       let lastError: unknown = null;
@@ -353,6 +360,12 @@ export class YouTubeEngine {
         } catch (error) {
           if (error instanceof SupersededError) throw error;
           lastError = error;
+          // A response asked for ahead of time may have gone stale (its URL is
+          // bound to the address it was asked from): ask the same client afresh.
+          if (resolved.prefetched) {
+            trackLog.w(`the ${resolved.client} URL asked for ahead of time failed (${describe(error)}); asking again`, videoId);
+            continue;
+          }
           skip.add(resolved.client);
           // On iOS there is no other client to move to, and a slow network
           // isn't the client's fault: the next play asks it again.
@@ -847,7 +860,19 @@ export class YouTubeEngine {
     const pot = usesWebPo(client) ? await botguard.mint(videoId) : undefined;
     if (pot) url.searchParams.set('pot', pot);
     this.checkCurrent(generation);
-    await timed(`${client} file load`, videoId, () => player.load(url.toString(), startSec, 'audio/mp4'));
+    // Shaka's src= load waits for the element's metadata with no end of its
+    // own: a file that never answers would hold the track (and everything
+    // after it) at "loading" forever. The next load or stop cancels it.
+    const loading = player.load(url.toString(), startSec, 'audio/mp4');
+    loading.catch(() => undefined);
+    await timed(`${client} file load`, videoId, () =>
+      Promise.race([
+        loading,
+        sleep(FIRST_AUDIO_TIMEOUT_MS).then(() => {
+          throw new Error(`the file gave no metadata within ${FIRST_AUDIO_TIMEOUT_MS / 1000}s`);
+        }),
+      ]),
+    );
     this.checkCurrent(generation);
     const kbps = Math.round((format.average_bitrate ?? format.bitrate) / 1000) || null;
     return {
@@ -1055,25 +1080,43 @@ export class YouTubeEngine {
     const recent = this.plainFileFailures?.videoId === current.videoId ? this.plainFileFailures.at.filter((t) => now - t < PLAIN_FILE_RETRY_WINDOW_MS) : [];
     recent.push(now);
     this.plainFileFailures = { videoId: current.videoId, at: recent };
-    const fail = (why: string) => {
+    if (recent.length > PLAIN_FILE_RETRIES) {
       void this.stop();
-      this.onFatal(current.videoId, why, false);
-    };
-    if (recent.length > PLAIN_FILE_RETRIES) return fail(`the stream kept failing: ${line}`);
-    const resumeAt = this.audio.currentTime;
-    const wasPlaying = !this.audio.paused;
-    const generation = this.generation;
-    trackLog.i(`asking for a fresh stream URL (${recent.length} of ${PLAIN_FILE_RETRIES})`, current.videoId);
-    void untilOnline(ONLINE_WAIT_MS)
-      .then(() => {
-        if (generation !== this.generation) throw new SupersededError('Replaced by a newer load');
-        return this.load(current.videoId, { startSec: resumeAt, autoplay: wasPlaying });
-      })
-      .then((track) => this.onRecovered(track))
-      .catch((failure: unknown) => {
-        if (failure instanceof SupersededError) return;
-        fail(describe(failure));
-      });
+      this.onFatal(current.videoId, `the stream kept failing: ${line}`, false);
+      return;
+    }
+    trackLog.i(`stream failed (${recent.length} of ${PLAIN_FILE_RETRIES}); asking for a fresh URL`, current.videoId);
+    void this.reloadPlainFile(current.videoId, this.audio.currentTime, !this.audio.paused, this.generation);
+  }
+
+  /**
+   * Loads [videoId] again from [resumeAt], a few times with a pause between
+   * (a network handing over from Wi-Fi to cellular fails the first request or
+   * two while `navigator.onLine` says all is well), each once the device is
+   * online. Gives up quietly the moment any other load takes the engine, so a
+   * late failure here never stops the track that came after.
+   */
+  private async reloadPlainFile(videoId: string, resumeAt: number, wasPlaying: boolean, generation: number): Promise<void> {
+    let failure: unknown = null;
+    for (const [attempt, pause] of PLAIN_FILE_RELOAD_PAUSES_MS.entries()) {
+      if (pause) await sleep(pause);
+      await untilOnline(ONLINE_WAIT_MS);
+      if (generation !== this.generation) return;
+      const load = this.load(videoId, { startSec: resumeAt, autoplay: wasPlaying });
+      // The load's own number: anything after it is someone else's.
+      generation = this.generation;
+      try {
+        this.onRecovered(await load);
+        return;
+      } catch (error) {
+        if (error instanceof SupersededError || generation !== this.generation) return;
+        failure = error;
+        if (error instanceof UnplayableError) break;
+        trackLog.w(`fresh URL attempt ${attempt + 1} of ${PLAIN_FILE_RELOAD_PAUSES_MS.length} failed: ${describe(error)}`, videoId);
+      }
+    }
+    void this.stop();
+    this.onFatal(videoId, describe(failure), failure instanceof UnplayableError);
   }
 
   async stop(): Promise<void> {
@@ -1136,6 +1179,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** The iOS plain file: fresh URLs per track within the window below, before the track counts as failed. */
 const PLAIN_FILE_RETRIES = 3;
 const PLAIN_FILE_RETRY_WINDOW_MS = 2 * 60_000;
+/** One recovery's loads, and the pause before each. */
+const PLAIN_FILE_RELOAD_PAUSES_MS = [0, 1_500, 4_000, 8_000];
 /** How long a failed stream waits for the network to come back before asking again anyway. */
 const ONLINE_WAIT_MS = 30_000;
 
