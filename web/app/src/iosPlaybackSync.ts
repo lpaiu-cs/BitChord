@@ -65,12 +65,15 @@ function readSaved(): { saved: SavedQueue; positionSec: number; migrated: boolea
 /**
  * The first build's record goes only once both new ones hold what it did:
  * until then it is still the only copy, and the next launch reads it again.
+ * The place is written first and the queue last, since a new queue is what
+ * readSaved takes over the old record: one without its place would restore
+ * the track from the top.
  */
 function finishMigration(restored: ReturnType<typeof readSaved>): void {
   if (restored?.migrated) {
     const { saved, positionSec } = restored;
     const entryId = saved.queue[saved.index]!.entryId;
-    if (!write(QUEUE_KEY, saved) || !write(PLACE_KEY, { entryId, positionSec } satisfies SavedPlace)) return;
+    if (!write(PLACE_KEY, { entryId, positionSec } satisfies SavedPlace) || !write(QUEUE_KEY, saved)) return;
   }
   localStorage.removeItem(OLD_KEY);
 }

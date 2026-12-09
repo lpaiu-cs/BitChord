@@ -59,14 +59,35 @@ describe('useIosPlaybackSync: the first build’s record', () => {
     expect(localStorage.getItem(OLD)).toBeNull();
   });
 
-  it('stays when the new form can’t be written, so the next launch has it', () => {
+  /** Storage that refuses [key], as a full one would. */
+  const refuse = (key: string) => {
     const setItem = localStorage.setItem.bind(localStorage);
-    vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
-      if (key === QUEUE) throw new DOMException('full', 'QuotaExceededError');
-      setItem(key, value);
+    return vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, value: string) => {
+      if (k === key) throw new DOMException('full', 'QuotaExceededError');
+      setItem(k, value);
     });
+  };
+
+  it('stays when the new queue can’t be written, so the next launch has it', () => {
+    refuse(QUEUE);
     mount();
     expect(restoreQueue).toHaveBeenCalledWith(queue, 5, null);
     expect(localStorage.getItem(OLD)).not.toBeNull();
+  });
+
+  it('stays when the new place can’t be written, and the next launch restores it from there', () => {
+    const refused = refuse(PLACE);
+    mount();
+    expect(localStorage.getItem(OLD)).not.toBeNull();
+    // No new queue without its place: it would be read as the finished migration, from the top.
+    expect(localStorage.getItem(QUEUE)).toBeNull();
+
+    act(() => root?.unmount());
+    refused.mockRestore();
+    restoreLastPlayback.mockClear();
+    mount();
+    expect(restoreLastPlayback).toHaveBeenCalledWith(expect.objectContaining({ positionSec: 42 }));
+    expect(JSON.parse(localStorage.getItem(PLACE)!)).toEqual({ entryId: 'e5', positionSec: 42 });
+    expect(localStorage.getItem(OLD)).toBeNull();
   });
 });
