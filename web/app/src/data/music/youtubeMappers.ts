@@ -26,7 +26,7 @@ function lockupFields(item: YTNodes.LockupView) {
     artists: credit(byline?.text, byline?.endpoint?.payload?.browseId),
     thumbnail: cover(thumbnail?.image),
     durationSec: clock?.split(':').reduce((s, v) => 60 * s + Number(v), 0) ?? null,
-    live: badges.some((b) => /LIVE_NOW|UPCOMING/.test(b.badge_style)),
+    live: badges.some((b) => /(?:^|_)(?:LIVE|UPCOMING)(?:_|$)/.test(b.badge_style)),
   };
 }
 

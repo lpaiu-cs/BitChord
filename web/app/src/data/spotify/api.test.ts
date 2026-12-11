@@ -24,6 +24,14 @@ it('leaves a Spotify row unmatched when only unrelated uploads turn up', async (
   expect(await matchToYouTube({ ...song, id: 'b' })).toBeNull();
 });
 
+it('requires a matching channel or an explicit artist credit even for the exact title and runtime', async () => {
+  const uncredited = { ...upload('밤편지', ''), artists: [] };
+  vi.mocked(searchSongs).mockResolvedValue([uncredited]);
+  expect(await matchToYouTube({ ...song, id: 'e' })).toBeNull();
+  vi.mocked(searchSongs).mockResolvedValue([uncredited, { ...uncredited, title: '아이유 - 밤편지' }]);
+  expect(await matchToYouTube({ ...song, id: 'f' })).toMatchObject({ title: '아이유 - 밤편지' });
+});
+
 it('prefers an artist upload with the right runtime to a concert or a lyrics reupload', async () => {
   vi.mocked(searchSongs).mockResolvedValue([
     upload('아이유 IU - 밤편지 Through the Night @ 아이유 콘서트', 'MusicLive'),
@@ -32,4 +40,13 @@ it('prefers an artist upload with the right runtime to a concert or a lyrics reu
   ]);
   const result = await matchToYouTube({ ...song, id: 'c', title: 'Through the Night', artist: 'IU' });
   expect(result?.title).toBe('Through the Night (밤편지)');
+});
+
+it('does not give a stage recording priority simply because the artist posted it', async () => {
+  vi.mocked(searchSongs).mockResolvedValue([
+    upload("NewJeans (뉴진스) 'Ditto' Stage Cam @ Music Festival", 'NewJeans'),
+    upload('NewJeans (뉴진스) - Ditto [가사/Lyrics]', 'Lyrics channel'),
+  ]);
+  const result = await matchToYouTube({ ...song, id: 'd', title: 'Ditto', artist: 'NewJeans' });
+  expect(result?.title).toBe('NewJeans (뉴진스) - Ditto [가사/Lyrics]');
 });

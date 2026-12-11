@@ -23,7 +23,7 @@ const video = new YTNodes.Video({
   ownerText: { runs: [{ text: 'IU - Topic' }] }, lengthText: { simpleText: '4:14' },
   thumbnail: { thumbnails: [{ url: 'small', width: 120 }, { url: 'large', width: 480 }] },
 });
-const lockup = (kind = 'VIDEO', id = 'bbbbbbbbbbb') => new YTNodes.LockupView({
+const lockup = (kind = 'VIDEO', id = 'bbbbbbbbbbb', badgeStyle = 'THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT') => new YTNodes.LockupView({
   contentId: id, contentType: 'LOCKUP_CONTENT_TYPE_' + kind,
   metadata: { lockupMetadataViewModel: {
     title: { content: 'Through the Night' },
@@ -31,7 +31,7 @@ const lockup = (kind = 'VIDEO', id = 'bbbbbbbbbbb') => new YTNodes.LockupView({
   } },
   contentImage: { thumbnailViewModel: {
     image: { sources: [{ width: 480, height: 360, url: 'art' }] },
-    overlays: [{ thumbnailBottomOverlayViewModel: { badges: [{ thumbnailBadgeViewModel: { text: '1:04:14' } }] } }],
+    overlays: [{ thumbnailBottomOverlayViewModel: { badges: [{ thumbnailBadgeViewModel: { text: '1:04:14', badgeStyle } }] } }],
   } },
 });
 const panel = (id: string) => new YTNodes.PlaylistPanelVideo({
@@ -46,6 +46,7 @@ beforeEach(() => vi.resetAllMocks());
 describe('YouTube WEB on iOS', () => {
   it('maps classic and lockup rows, excluding unplayable items, Shorts and other cards', () => {
     const rows = [video, lockup(), lockup('SHORT'), lockup('PLAYLIST'),
+      lockup('VIDEO', 'live', 'THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE'),
       { type: 'PlaylistVideo', is_playable: false, id: 'private', title: { text: 'Private' } },
       { type: 'Video', is_live: true, video_id: 'live', title: { text: 'Live' } }, { type: 'AdSlot' }];
     const tracks = youtubeTracks(rows);

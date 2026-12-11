@@ -83,13 +83,15 @@ function videoCandidate(track: Track, artist: string) {
   const candidate = candidateOf(track);
   const direct = sharesArtist(artist, candidate.artist);
   const parts = /^(.*?)\s+[-–—_|]\s+(.+)$/u.exec(track.title);
-  if (parts && sharesArtist(artist, parts[1]!.replace(/[[\]()]/g, ' '))) {
+  if (parts && sharesArtist(artist, parts[1]!.replace(/[\[\]()]/g, ' '))) {
     candidate.artist = artist;
     candidate.title = parts[2]!;
+  } else if (!direct) {
+    return null;
   }
   // A concert/fancam label frequently follows the title without brackets.
   // Make the usual version check see it, even after stripping a credit.
-  if (/콘서트|직캠|\b(?:concert|fancam)\b/i.test(track.title)) candidate.title += ' (live)';
+  if (/콘서트|직캠|\b(?:concert|fan\s*cam|stage\s*cam)\b/i.test(track.title)) candidate.title += ' (live)';
   return { ...candidate, track, direct };
 }
 
@@ -109,7 +111,7 @@ export async function matchToYouTube(track: SpotifyTrack): Promise<Track | null>
   };
   let found: Track | null;
   if (config.ios) {
-    const videos = candidates.map((c) => videoCandidate(c, track.artist));
+    const videos = candidates.map((c) => videoCandidate(c, track.artist)).filter((v) => v !== null);
     const recording = { ...target, isVideo: true };
     const direct = videos.filter((v) => v.direct && v.durationSec && target.durationSec && Math.abs(v.durationSec - target.durationSec) <= 3);
     found = (best(direct, recording) ?? best(videos, recording))?.track ?? null;
