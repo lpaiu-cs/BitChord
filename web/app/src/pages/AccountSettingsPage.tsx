@@ -16,13 +16,15 @@ import { CanvasToggle, DiscordIntegration, SpotifyIntegration, Toggle } from './
 import { settingsUi } from './settingsStyles';
 
 function DeviceHistorySetting() {
-  const { enabled } = useDeviceHistory();
+  const { enabled, ready } = useDeviceHistory();
   return (
     <Toggle
       label="Keep history on this device"
-      detail="Remember the last 200 songs and 12 searches for this profile. Turning this off keeps existing entries."
+      detail={ready ? 'Remember the last 200 songs and 12 searches for this profile. Turning this off keeps existing entries.'
+        : 'History is unavailable until your profile is confirmed.'}
       icon={<History size={18} />}
-      checked={enabled}
+      checked={ready && enabled}
+      disabled={!ready}
       onChange={setDeviceHistoryEnabled}
     />
   );

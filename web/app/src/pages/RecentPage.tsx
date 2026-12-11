@@ -13,8 +13,9 @@ import { PlainSkeleton } from '@/skeletons/PageSkeletons';
 const tab = 'min-h-10 flex-1 rounded-[8px] px-3 type-callout-emphasized text-secondary aria-pressed:bg-segmented-selected aria-pressed:text-primary';
 
 function OnDevice() {
-  const { tracks, enabled } = useDeviceHistory();
+  const { tracks, enabled, ready } = useDeviceHistory();
   const [confirm, setConfirm] = useState(false);
+  if (!ready) return <EmptyState title="Waiting for your profile" detail="Your history will appear when your profile is confirmed." />;
   if (!tracks.length) {
     return <EmptyState title={enabled ? 'No songs played yet' : 'Device history is paused'}
       detail={enabled ? 'Play a song to find it here.' : 'Turn it on in Account & Integrations.'} />;
@@ -61,7 +62,7 @@ function YouTubeHistory({ channel }: { channel: string }) {
 
 export default function RecentPage() {
   const auth = useYtAuth();
-  const channel = auth.state === 'ready' && auth.auth.signedIn && auth.auth.active?.id;
+  const channel = auth.state === 'ready' && auth.auth.signedIn && auth.confirmedIdentity;
   const [account, setAccount] = useState(false);
   return (
     <>

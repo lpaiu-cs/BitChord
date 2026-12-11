@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { identityOf, useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
+import { confirmedYtIdentity, useYtAuth } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import type { Track } from './types';
 
@@ -32,19 +32,21 @@ function read(key: string): DeviceHistory {
 
 export function useDeviceHistory() {
   const auth = useYtAuth();
-  const id = auth.state === 'ready' ? identityOf(auth.auth) : 'anonymous';
-  const storageKey = key(id);
+  const id = auth.state === 'ready' ? auth.confirmedIdentity : null;
+  const storageKey = id && key(id);
   const { data } = useQuery({
-    queryKey: [storageKey],
-    initialData: () => read(storageKey),
+    queryKey: [storageKey ?? 'device-history-pending'],
+    initialData: () => storageKey ? read(storageKey) : empty,
     enabled: false,
     gcTime: Infinity,
   });
-  return auth.state === 'checking' ? empty : data;
+  return { ...data, ready: !!storageKey };
 }
 
 function edit(change: (history: DeviceHistory) => DeviceHistory) {
-  const storageKey = key(identityOf(ytAuthSnapshot()));
+  const id = confirmedYtIdentity();
+  if (!id) return;
+  const storageKey = key(id);
   const before = queryClient.getQueryData<DeviceHistory>([storageKey]) ?? read(storageKey);
   const next = change(before);
   if (next === before) return;

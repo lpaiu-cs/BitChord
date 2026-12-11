@@ -34,6 +34,21 @@ export function identityOf(state: YtAuthState): string {
   return state.signedIn && state.active ? state.active.id : 'anonymous';
 }
 
+// Browsing can fall back to an anonymous request. Local records must wait
+// for a confirmed profile, even if a failed refresh left old data cached.
+function confirmedIdentity(query?: { data?: YtAuthState; status: string; fetchStatus: string }): string | null {
+  if (query?.status !== 'success' || query.fetchStatus !== 'idle') return null;
+  const state = query.data;
+  if (!state || state.problem) return null;
+  if (state.signedIn) return state.active?.id || null;
+  return state.browserSignedIn && state.connected ? null : 'anonymous';
+}
+
+export function confirmedYtIdentity(): string | null {
+  if (!supportsAuth(detected())) return null;
+  return confirmedIdentity(queryClient.getQueryState<YtAuthState>(ytAuthQueryKey));
+}
+
 let lastIdentity: string | null = null;
 /**
  * Who the cached ['music', …] queries were fetched as (getMusicClient notes
@@ -80,12 +95,17 @@ async function readAuth(refresh: boolean): Promise<YtAuthState> {
 
 /** Waits for the extension and the first auth read, so the first browse request already knows who is asking. */
 export async function ensureYtAuth(): Promise<YtAuthState> {
+  // Never cache the pre-detection fallback as a real signed-out response.
+  if (!supportsAuth(detected())) return SIGNED_OUT;
   const cached = queryClient.getQueryData<YtAuthState>(ytAuthQueryKey);
   if (cached) return cached;
   return queryClient.fetchQuery({ queryKey: ytAuthQueryKey, queryFn: () => readAuth(false), staleTime: 30_000 });
 }
 
-export type YtAuthStatus = { state: 'checking' } | { state: 'unavailable' } | { state: 'ready'; auth: YtAuthState };
+export type YtAuthStatus =
+  | { state: 'checking' }
+  | { state: 'unavailable' }
+  | { state: 'ready'; auth: YtAuthState; confirmedIdentity: string | null };
 
 export function useYtAuth(): YtAuthStatus {
   const extension = useExtension();
@@ -109,7 +129,7 @@ export function useYtAuth(): YtAuthStatus {
 
   if (extension.state === 'checking' || (enabled && query.isPending)) return { state: 'checking' };
   if (!enabled) return { state: 'unavailable' };
-  return { state: 'ready', auth: query.data ?? SIGNED_OUT };
+  return { state: 'ready', auth: query.data ?? SIGNED_OUT, confirmedIdentity: confirmedIdentity(query) };
 }
 
 /** Switches the channel requests act as. */
