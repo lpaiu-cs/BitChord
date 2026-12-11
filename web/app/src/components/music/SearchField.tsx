@@ -21,6 +21,7 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
   const listId = useId();
   const navigate = useNavigate();
   const suggestions = useSuggestions(open ? value : '');
@@ -43,6 +44,24 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
     ...(suggestions.data?.items ?? []).map((item) => ({ kind: 'item' as const, item })),
   ];
   const showList = open && value.trim().length > 0 && options.length > 0;
+
+  // The iOS keyboard, including its accessory bar, covers part of the layout viewport.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const element = list.current;
+    if (!config.ios || !showList || !viewport || !element) return;
+    const resize = () => {
+      const room = viewport.offsetTop + viewport.height - element.getBoundingClientRect().top - 8;
+      element.style.maxHeight = `min(40dvh, ${Math.max(44, room)}px)`;
+    };
+    resize();
+    viewport.addEventListener('resize', resize);
+    viewport.addEventListener('scroll', resize);
+    return () => {
+      viewport.removeEventListener('resize', resize);
+      viewport.removeEventListener('scroll', resize);
+    };
+  }, [showList]);
 
   const pick = (option: Option | undefined) => {
     if (menuOpen.current) return;
@@ -72,15 +91,15 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
         <Search size={15} strokeWidth={2.4} className="pointer-events-none absolute left-2.5 text-secondary" aria-hidden="true" />
         <input
           ref={input}
-          className="h-[38px] w-full rounded-pill border border-search-border bg-page pt-1.5 pr-[30px] pb-[5px] pl-7 type-body text-primary placeholder:text-tertiary [&::-webkit-search-cancel-button]:hidden"
+          className="h-[38px] w-full rounded-pill border border-search-border bg-page pt-1.5 pr-[30px] pb-[5px] pl-7 type-body text-primary placeholder:text-tertiary [&::-webkit-search-cancel-button]:hidden pointer-coarse:h-11 pointer-coarse:pr-11 pointer-coarse:text-[16px]!"
           type="search"
           value={value}
-          placeholder={config.ios ? 'Search YouTube for songs or playlists' : 'Artists, Songs, Lyrics, and More'}
+          placeholder={config.ios ? 'Search YouTube' : 'Artists, Songs, Lyrics, and More'}
           enterKeyHint="search"
           aria-label="Search"
           role="combobox"
           aria-expanded={showList}
-          aria-controls={listId}
+          aria-controls={showList ? listId : undefined}
           aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
           autoComplete="off"
           spellCheck={false}
@@ -107,8 +126,8 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
         {value && (
           <button
             type="button"
-            className="absolute right-0 grid size-9 place-items-center rounded-full text-page"
-            aria-label="Clear"
+            className="absolute right-0 grid size-9 pointer-coarse:size-11 place-items-center rounded-full text-page"
+            aria-label="Clear search"
             onClick={() => {
               setValue('');
               setActive(-1);
@@ -123,6 +142,7 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
       {showList && (
         // The dropdown: 302px of glass, 3px under the field.
         <ul
+          ref={list}
           id={listId}
           className="absolute top-[calc(100%+3px)] left-0 z-(--z-contextual-menus) max-h-[min(700px,70vh)] w-[302px] max-sm:max-h-[40dvh] max-sm:w-full overflow-y-auto rounded-[9px] border border-[#00000033] bg-thick-material py-1.5 shadow-[inset_0_0_0_1px_#ffffff33,0_8px_40px_#0000008c] [backdrop-filter:blur(60px)_saturate(2.2)]"
           role="listbox"

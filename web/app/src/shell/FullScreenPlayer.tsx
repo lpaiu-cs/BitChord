@@ -1,4 +1,4 @@
-﻿import { ChevronDown, Maximize, Minimize } from 'lucide-react';
+﻿import { ChevronDown, Maximize, Minimize, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
 import {
@@ -109,11 +109,11 @@ function useWindowFullScreen(open: boolean): { maximized: boolean; fullscreen: b
 
 /** The seek line under the track's names: thicker on hover, with the times beneath its ends. */
 function Scrubber({ paused = false }: { paused?: boolean }) {
-  const { bar, elapsed, remaining, mixLabel, dragging, handlers } = useScrubber(paused);
+  const { bar, elapsed, remaining, mixLabel, dragging, handlers, sliderProps } = useScrubber(paused);
   return (
     <div className="group/scrub" data-dragging={dragging || undefined}>
       {/* A taller hit area than the line it carries. */}
-      <div className="group/hit flex h-4 cursor-pointer touch-none items-center" {...handlers}>
+      <div className="group/hit flex h-4 cursor-pointer touch-none items-center pointer-coarse:-my-3.5 pointer-coarse:h-11 focus-visible:ring-2 focus-visible:ring-current" {...sliderProps} {...handlers}>
         <div
           className="relative h-1 flex-1 overflow-hidden rounded-pill bg-quaternary transition-[height] duration-120 ease-in group-hover/hit:h-2 group-data-dragging/scrub:h-2"
           aria-hidden="true"
@@ -125,7 +125,7 @@ function Scrubber({ paused = false }: { paused?: boolean }) {
           />
         </div>
       </div>
-      <div className="relative mt-0.5 flex justify-between type-[500_11px/14px] tabular-nums text-tertiary">
+      <div className="pointer-events-none relative mt-0.5 flex justify-between type-[500_11px/14px] tabular-nums text-tertiary">
         <span ref={elapsed} />
         {/* The phone's badge between the timestamps: Lossless, Hi-Res Lossless, High quality, Upgrading quality. */}
         <span className="pointer-events-none absolute inset-x-0 flex justify-center">
@@ -143,7 +143,7 @@ function Scrubber({ paused = false }: { paused?: boolean }) {
 const transportButton =
   'grid place-items-center rounded-full transition-[background-color,scale] duration-100 ease-in enabled:hover:bg-quinary enabled:active:scale-90 disabled:opacity-40';
 // Shuffle and repeat, when on: full white on the mesh, where red would clash.
-const toggle = `${transportButton} size-9 text-tertiary aria-pressed:text-primary`;
+const toggle = `${transportButton} size-9 pointer-coarse:size-11 text-tertiary aria-pressed:text-primary`;
 const skip = `${transportButton} size-12 text-primary`;
 
 /** Shuffle, previous, play/pause, next, repeat. No volume: the pill keeps that. */
@@ -151,6 +151,7 @@ function Transport() {
   const hasTrack = usePlayer((s) => s.nowPlaying !== null);
   const playing = usePlayer((s) => s.status === 'playing');
   const loading = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
+  const failed = usePlayer((s) => s.status === 'error');
   const hasNext = usePlayer((s) => s.index + 1 < s.queue.length || s.repeat !== 'off' || (s.autoplay && s.index >= 0));
   const shuffle = usePlayer((s) => s.shuffle);
   const repeat = usePlayer((s) => s.repeat);
@@ -181,10 +182,10 @@ function Transport() {
       <button
         className={`${transportButton} size-14 text-primary`}
         disabled={!hasTrack}
-        aria-label={loading ? 'Loading' : playing ? 'Pause' : 'Play'}
+        aria-label={failed ? 'Retry playback' : loading ? 'Loading' : playing ? 'Pause' : 'Play'}
         onClick={togglePlay}
       >
-        {loading ? <PillLoader size={30} /> : <PlayPauseIcon playing={playing} size={48} />}
+        {failed ? <RotateCcw size={34} /> : loading ? <PillLoader size={30} /> : <PlayPauseIcon playing={playing} size={48} />}
       </button>
       <button
         className={skip}
@@ -208,7 +209,7 @@ function Transport() {
 
 // Close, browser full screen, the column toggles and the speaker, in the corners.
 const chromeButton =
-  'grid size-8 place-items-center rounded-full text-secondary transition-[background-color,color] duration-100 ease-in hover:bg-quinary hover:text-primary';
+  'grid size-8 pointer-coarse:size-11 place-items-center rounded-full text-secondary transition-[background-color,color] duration-100 ease-in hover:bg-quinary hover:text-primary';
 const chrome = `absolute z-1 ${chromeButton}`;
 const artworkLayer = 'absolute inset-0 size-full rounded-[inherit] object-cover opacity-0 transition-opacity duration-300 ease-in';
 
@@ -756,11 +757,11 @@ export function FullScreenPlayer() {
   const hidden = theater && playing && idle ? ' pointer-events-none opacity-0' : '';
   const glassy = fullScreenTheme === 'glassy' && !theater;
   const chromeStyle = glassy
-    ? 'grid size-8 place-items-center rounded-full bg-white/10 text-secondary ring-1 ring-white/18 [backdrop-filter:blur(18px)_saturate(1.5)] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] transition-[background-color,color] duration-100 ease-in hover:bg-white/18 hover:text-primary'
+    ? 'grid size-8 pointer-coarse:size-11 place-items-center rounded-full bg-white/10 text-secondary ring-1 ring-white/18 [backdrop-filter:blur(18px)_saturate(1.5)] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] transition-[background-color,color] duration-100 ease-in hover:bg-white/18 hover:text-primary'
     : chromeButton;
   const actionPillStyle = glassy
-    ? 'grid size-8 flex-none place-items-center rounded-full bg-white/12 text-primary ring-1 ring-white/20 [backdrop-filter:blur(18px)_saturate(1.5)] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] hover:bg-white/20'
-    : 'grid size-8 flex-none place-items-center rounded-full bg-quinary text-primary hover:bg-quaternary';
+    ? 'grid size-8 pointer-coarse:size-11 flex-none place-items-center rounded-full bg-white/12 text-primary ring-1 ring-white/20 [backdrop-filter:blur(18px)_saturate(1.5)] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] hover:bg-white/20'
+    : 'grid size-8 pointer-coarse:size-11 flex-none place-items-center rounded-full bg-quinary text-primary hover:bg-quaternary';
   const corner = `absolute z-3 ${chromeStyle} transition-[background-color,color,opacity,right] duration-300 ease-panel${hidden}`;
   const showWindowFullScreen =
     !(windowMaximized && !windowFullScreen) && (Boolean(desktop?.window) || document.fullscreenEnabled);
@@ -806,7 +807,7 @@ export function FullScreenPlayer() {
       <button
         type="button"
         data-fs-grabber
-        className={`group/grabber absolute top-0 left-1/2 z-2 flex h-9 w-28 -translate-x-1/2 touch-none cursor-grab items-start justify-center pt-2.5 transition-opacity duration-300 focus-visible:outline-none active:cursor-grabbing${hidden}`}
+        className={`group/grabber absolute top-0 left-1/2 z-2 flex h-9 pointer-coarse:h-11 w-28 -translate-x-1/2 touch-none cursor-grab items-start justify-center pt-2.5 transition-opacity duration-300 focus-visible:outline-none active:cursor-grabbing${hidden}`}
         aria-label="Minimize player"
         title="Slide down or click to minimize"
         onKeyDown={(e) => {
@@ -861,7 +862,7 @@ export function FullScreenPlayer() {
             : `grid h-full items-center justify-center gap-x-[clamp(48px,7vw,144px)] px-[clamp(24px,9vw,144px)] py-16 max-md:px-6 max-md:pb-18 ${
                 column
                   ? 'grid-cols-[var(--art)_minmax(0,38vw)] max-md:grid-cols-[minmax(0,1fr)] max-md:grid-rows-[minmax(0,1fr)_auto] max-md:items-stretch max-md:gap-y-4'
-                  : 'grid-cols-[var(--art)]'
+                  : 'grid-cols-[var(--art)] max-sm:grid-cols-[minmax(0,84vw)]'
               }`
         }
         data-lyrics={column || undefined}
@@ -869,11 +870,11 @@ export function FullScreenPlayer() {
         <section
           ref={playerColRef}
           className={
-            theater ? 'flex w-[min(720px,100%)] min-w-0 flex-col' : `flex w-(--art) min-w-0 flex-col${column ? ' max-md:order-2 max-md:w-full' : ''}`
+            theater ? 'flex w-[min(720px,100%)] min-w-0 flex-col' : `flex w-(--art) min-w-0 flex-col max-sm:w-full ${column ? 'max-md:order-2 max-md:w-full' : ''}`
           }
           aria-label="Player"
         >
-          <div ref={artSlotRef} className={`w-(--art)${column ? ' max-md:hidden' : ''}${theater ? ' hidden' : ''}`}>
+          <div ref={artSlotRef} className={`mx-auto w-(--art) ${playError ? 'max-sm:[--art:min(84vw,calc(100dvh-418px))]' : 'max-sm:[--art:min(84vw,calc(100dvh-360px))]'} ${column ? 'max-md:hidden' : ''} ${theater ? 'hidden' : ''}`}>
             <div ref={artFlyRef} className="origin-center">
               {/* Shrinks a touch while paused, as Apple's does. Beside a column, a music video plays here at 16:9. */}
               <div
@@ -934,20 +935,14 @@ export function FullScreenPlayer() {
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <div className="flex min-w-0 items-center">
                 <PageLink
-                  className={`min-w-0 max-w-full self-start truncate type-[600_17px/22px] ${pageLink}`}
+                  className={`min-w-0 max-w-full self-start sm:truncate type-[600_17px/22px] ${pageLink}`}
                   href={albumHref(album?.id ?? null)}
                   resolve={() => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))}
                 >
-                  {title}
+                  <span className="max-sm:line-clamp-2 max-sm:[overflow-wrap:anywhere]">{title}</span>
                 </PageLink>
                 {track?.explicit && <ExplicitBadge size={14} />}
               </div>
-              {/* Why it stopped: on a phone the pill's LCD, which says it, is hidden. */}
-              {playError && (
-                <span className="truncate type-callout text-key" role="status">
-                  {playError}
-                </span>
-              )}
               <span className="truncate type-title-3 text-secondary">
                 {artist && <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={pageLink} />}
                 {artist && album?.name && (
@@ -982,6 +977,11 @@ export function FullScreenPlayer() {
             )}
           </div>
 
+            {playError && (
+              <p className="mt-2 max-h-12 overflow-y-auto type-callout text-primary [overflow-wrap:anywhere]" role="alert">
+                {playError}
+              </p>
+            )}
             <div className="mt-3.5">
               <Scrubber paused={isClosing} />
             </div>

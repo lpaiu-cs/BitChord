@@ -1,6 +1,7 @@
 import { Check } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { config } from '@/config';
 
 export type MenuPlacement = 'above-start' | 'above-end' | 'below-start' | 'below-end';
 
@@ -35,7 +36,7 @@ function anchorRadiusPx(anchor: HTMLElement, rect: DOMRect): number {
 /** Contextual glass menu that morphs from its trigger button's bounds. */
 export function Menu({
   anchor,
-  placement = 'below-end',
+  placement: preferredPlacement,
   onClose,
   label,
   matchWidth,
@@ -48,6 +49,14 @@ export function Menu({
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revealAnchorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [closing, setClosing] = useState(false);
+
+  // On phones a menu below the last visible song can have room for only
+  // one action. Open towards the longer side unless the caller chose one.
+  const [placement] = useState<MenuPlacement>(() => {
+    if (preferredPlacement) return preferredPlacement;
+    const rect = anchor.getBoundingClientRect();
+    return config.ios && rect.bottom > window.innerHeight - rect.top ? 'above-end' : 'below-end';
+  });
 
   // Anchor the menu's corner directly onto the trigger button so the circle expands out of its exact spot.
   const [position] = useState<React.CSSProperties>(() => {
@@ -238,6 +247,9 @@ export function Menu({
       }
     };
     const onPointerDown = (event: PointerEvent) => {
+      // WebKit hit-tests the subsequent tap again. Keep the backdrop in
+      // place until click so dismissing a menu can't play the song below.
+      if (event.pointerType === 'touch') return;
       if (!panel.current?.contains(event.target as Node)) requestClose();
     };
     const onScroll = (event: Event) => {
@@ -259,8 +271,12 @@ export function Menu({
   return createPortal(
     <>
       <div
-        className={`fixed inset-0 z-[calc(var(--z-contextual-menus)-1)] ${closing ? 'pointer-events-none' : ''}`}
-        onPointerDown={() => requestClose()}
+        className="fixed inset-0 z-[calc(var(--z-contextual-menus)-1)]"
+        onClick={(e) => {
+          // Portal events also bubble to the track row that owns the menu.
+          e.stopPropagation();
+          requestClose();
+        }}
         aria-hidden="true"
       />
       <div
@@ -268,6 +284,7 @@ export function Menu({
         className={`fixed z-(--z-contextual-menus) overflow-y-auto rounded-[16px] border-[0.5px] border-vibrant-divider bg-(--menuMaterialBackground) p-[6px] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.28),0_12px_40px_var(--glassMaterialShadowColor)] [backdrop-filter:saturate(2.2)_blur(32px)] [contain:layout_style] ${panelClassName} ${closing ? 'pointer-events-none' : ''}`}
         style={position}
         role="menu"
+        onClick={(e) => e.stopPropagation()}
         aria-label={label}
       >
         <div ref={content} style={{ transformOrigin: originFor(placement) }}>
@@ -305,7 +322,7 @@ export function MenuItem({
 }: MenuItemProps) {
   return (
     <button
-      className="flex min-h-7 w-full items-center gap-2 rounded-[9px] px-2 py-1 text-start type-body text-primary transition-colors duration-100 enabled:hover:bg-quinary focus-visible:bg-quinary disabled:text-tertiary data-destructive:text-destructive"
+      className="flex min-h-7 pointer-coarse:min-h-11 w-full items-center gap-2 rounded-[9px] px-2 py-1 text-start type-body text-primary transition-colors duration-100 enabled:hover:bg-quinary focus-visible:bg-quinary disabled:text-tertiary data-destructive:text-destructive"
       role={checked === undefined ? 'menuitem' : 'menuitemradio'}
       aria-checked={checked === undefined ? undefined : !!checked}
       data-destructive={destructive || undefined}

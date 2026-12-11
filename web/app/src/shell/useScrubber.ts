@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { playbackDuration } from '@/lib/iosApp';
 import { getAudio, getMixBeat, getPlayhead, usePlayer } from '@/state/player';
 
 export function clock(seconds: number): string {
@@ -69,6 +70,7 @@ function stepPulse(p: Pulse, now: number, beat: { phase: number | null } | null,
  */
 export function useScrubber(pausedByHost = false) {
   const bar = useRef<HTMLDivElement>(null);
+  const slider = useRef<HTMLDivElement>(null);
   const elapsed = useRef<HTMLSpanElement>(null);
   const remaining = useRef<HTMLSpanElement>(null);
   /** "Mixing", in the times' place while an Automix blend runs (the phone's MixingLabel). */
@@ -90,8 +92,7 @@ export function useScrubber(pausedByHost = false) {
     let lastRemaining = '';
     let lastMixActive = false;
     const draw = () => {
-      const duration =
-        audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (nowPlaying?.durationSec ?? 0);
+      const duration = playbackDuration(audio?.duration, nowPlaying?.durationSec ?? 0);
       // during a loop mix the element is paused under the decks: the mix's own playhead
       const head = getPlayhead();
       const paused = head?.paused ?? audio?.paused ?? true;
@@ -110,11 +111,16 @@ export function useScrubber(pausedByHost = false) {
         lastMixActive = mix.active;
       }
       const nextElapsed = clock(time);
+      const nextRemaining = `-${clock(duration - time)}`;
+      if (slider.current && (nextElapsed !== lastElapsed || nextRemaining !== lastRemaining)) {
+        slider.current.setAttribute('aria-valuemax', String(Math.floor(duration)));
+        slider.current.setAttribute('aria-valuenow', String(Math.floor(base * duration)));
+        slider.current.setAttribute('aria-valuetext', `${nextElapsed} of ${clock(duration)}`);
+      }
       if (elapsed.current && nextElapsed !== lastElapsed) {
         lastElapsed = nextElapsed;
         elapsed.current.textContent = nextElapsed;
       }
-      const nextRemaining = `-${clock((duration || 0) - time)}`;
       if (remaining.current && nextRemaining !== lastRemaining) {
         lastRemaining = nextRemaining;
         remaining.current.textContent = nextRemaining;
@@ -152,16 +158,33 @@ export function useScrubber(pausedByHost = false) {
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (dragging === null) return;
-      const audio = getAudio();
-      const duration =
-        audio && Number.isFinite(audio.duration) && audio.duration > 0
-          ? audio.duration
-          : (usePlayer.getState().nowPlaying?.durationSec ?? 0);
+      const duration = playbackDuration(getAudio()?.duration, usePlayer.getState().nowPlaying?.durationSec ?? 0);
       if (duration > 0) seek(fractionAt(e) * duration);
       setDragging(null);
     },
     onPointerCancel: () => setDragging(null),
   };
 
-  return { bar, elapsed, remaining, mixLabel, dragging: dragging !== null, handlers };
+  const sliderProps = {
+    ref: slider,
+    role: 'slider',
+    tabIndex: 0,
+    'aria-label': 'Playback position',
+    'aria-valuemin': 0,
+    onKeyDown: (e: React.KeyboardEvent) => {
+      const duration = playbackDuration(getAudio()?.duration, nowPlaying?.durationSec ?? 0);
+      if (!duration) return;
+      const time = getPlayhead()?.sec ?? 0;
+      const targets: Record<string, number> = {
+        ArrowRight: time + 5, ArrowUp: time + 5, ArrowLeft: time - 5, ArrowDown: time - 5, Home: 0, End: duration,
+      };
+      const target = targets[e.key];
+      if (target === undefined) return;
+      e.stopPropagation();
+      e.preventDefault();
+      seek(Math.max(0, Math.min(duration, target)));
+    },
+  };
+
+  return { bar, elapsed, remaining, mixLabel, dragging: dragging !== null, handlers, sliderProps };
 }

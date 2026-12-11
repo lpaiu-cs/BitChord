@@ -10,7 +10,7 @@ import { youtubeHistory } from '@/data/music/youtube';
 import { useRefreshYtAuth, useYtAuth } from '@/extension/useYtAuth';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
 
-const tab = 'min-h-10 flex-1 rounded-[8px] px-3 type-callout-emphasized text-secondary aria-pressed:bg-segmented-selected aria-pressed:text-primary';
+const tab = 'min-h-11 flex-1 rounded-[8px] px-3 type-callout-emphasized text-secondary aria-pressed:bg-segmented-selected aria-pressed:text-primary';
 
 function OnDevice() {
   const { tracks, enabled, ready } = useDeviceHistory();

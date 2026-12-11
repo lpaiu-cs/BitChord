@@ -8,6 +8,7 @@ import type { Track } from '@/data/music/types';
 import { desktop } from '@/desktop';
 import { fetchTrackAudio } from '@/playback/automix/fetchAudio';
 import { premiumRouteActive } from '@/playback/youtube/premium';
+import { VerificationRequiredError } from '@/playback/youtube/resolver';
 import { trackLog } from '@/playback/trackLog';
 import { toast } from '@/state/toast';
 
@@ -194,6 +195,9 @@ function iosSaved(url: string): Promise<boolean | null> {
   });
 }
 
+/** Remember the prompt, never credentials. Only another tap on Download uses it. */
+const pendingVerification = new Set<string>();
+
 export async function downloadTrack(track: Track): Promise<void> {
   const id = track.videoId;
   if (id in useDownloads.getState().active) {
@@ -221,15 +225,23 @@ export async function downloadTrack(track: Track): Promise<void> {
       const audio = await fetchTrackAudio(id, undefined, {
         maxBytes: Number.POSITIVE_INFINITY,
         premium: premiumRouteActive(),
+        retryAfterVerification: pendingVerification.has(id),
         onProgress: (read, total) => total && setProgress(id, read / total),
       });
       file = { bytes: new Uint8Array(audio.bytes), ext: extensionFor(audio.mime, null) };
     }
     await save(name, file.ext, file.bytes);
+    pendingVerification.delete(id);
     trackLog.i(`download: saved ${(file.bytes.byteLength / 1048576).toFixed(1)} MB .${file.ext}`, id);
   } catch (error) {
     trackLog.e(`download failed: ${String(error)}`, id);
-    toast(error instanceof UnconfirmedSave ? `Couldn’t confirm “${track.title}” was saved. Check Files › BitChord.` : 'Couldn’t download this song');
+    if (error instanceof VerificationRequiredError) {
+      pendingVerification.add(id);
+      if (pendingVerification.size > 64) pendingVerification.delete(pendingVerification.values().next().value!);
+      toast(error.message);
+    } else {
+      toast(error instanceof UnconfirmedSave ? `Couldn’t confirm “${track.title}” was saved. Check Files › BitChord.` : 'Couldn’t download this song');
+    }
   } finally {
     setProgress(id, null);
   }

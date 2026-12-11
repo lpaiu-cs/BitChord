@@ -28,6 +28,7 @@ import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { AccountButton } from './AccountButton';
+import { usePhoneLayout } from './usePhoneLayout';
 import {
   getLastNonSettingsHref,
   getLastSearchHref,
@@ -65,7 +66,7 @@ const DEVICE_LIBRARY = LIBRARY.filter(({ to }) => to === '/library/recent' || to
 
 // A sidebar row; NavLink sets aria-current on the page's own row.
 const item =
-  'group flex h-9 items-center gap-2.5 mb-0.5 px-2.5 py-1 rounded-[11px] type-body-reduced text-primary transition-[background-color] duration-150 hover:bg-quinary aria-[current=page]:bg-[color-mix(in_srgb,var(--systemPrimary)_10%,transparent)]';
+  'group flex h-9 max-sm:h-11 items-center gap-2.5 mb-0.5 px-2.5 py-1 rounded-[11px] type-body-reduced text-primary transition-[background-color] duration-150 hover:bg-quinary aria-[current=page]:bg-[color-mix(in_srgb,var(--systemPrimary)_10%,transparent)]';
 // Apple's glyphs, drawn at 24px (their 24-unit box), which the user preferred to Apple's own 28px.
 const icon =
   'inline-grid size-6 flex-none place-items-center transition-colors duration-200 [color:var(--artist-icon,var(--systemPrimary))] group-aria-[current=page]:[color:var(--artist-icon,var(--keyColor))]';
@@ -88,7 +89,7 @@ function SectionNavLink({
   children: React.ReactNode;
 }) {
   const location = useLocation();
-  const target = to === '/search' && location.pathname !== '/search' ? getLastSearchHref() : to;
+  const target = to === '/search' ? getLastSearchHref() : to;
   const targetPath = target.split(/[?#]/)[0] ?? target;
   const sameHref = `${location.pathname}${location.search}` === target;
 
@@ -216,6 +217,7 @@ export function Sidebar() {
   const location = useLocation();
   const navigate = useNavigate();
   const drawerOpen = useUi((s) => s.drawerOpen);
+  const phone = usePhoneLayout();
   const setDrawerOpen = useUi((s) => s.setDrawerOpen);
   const update = useExtensionUpdate();
   const signedIn = useSignedIn();
@@ -229,6 +231,7 @@ export function Sidebar() {
       <nav
         className="glass-pill absolute inset-y-0 left-0 z-(--z-web-chrome) flex w-(--web-navigation-width) flex-col overflow-hidden rounded-none shadow-none! [contain:layout_style] after:shadow-[inset_-1px_0_0_var(--glassMaterialInnerStroke)]! max-sm:w-[min(280px,100vw)] max-sm:-translate-x-full max-sm:transition-transform max-sm:duration-(--duration-panel) max-sm:ease-panel max-sm:will-change-transform max-sm:data-[open=true]:translate-none"
         data-open={drawerOpen}
+        inert={phone && !drawerOpen}
         aria-label="Main"
       >
         <div className="relative z-1 mt-1 flex h-15 items-center px-4.5">
@@ -285,7 +288,7 @@ export function Sidebar() {
             )}
             <PrefetchNavLink
               to="/settings"
-              className="grid size-7 flex-none place-items-center rounded-nav text-secondary hover:bg-quinary hover:text-primary aria-[current=page]:bg-quinary aria-[current=page]:text-primary"
+              className="grid size-7 max-sm:size-11 flex-none place-items-center rounded-nav text-secondary hover:bg-quinary hover:text-primary aria-[current=page]:bg-quinary aria-[current=page]:text-primary"
               aria-label={inSettings ? 'Close Settings' : 'Settings'}
               title={inSettings ? 'Back to previous page' : 'Settings'}
               onClick={(e) => {

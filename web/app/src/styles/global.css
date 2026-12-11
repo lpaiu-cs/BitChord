@@ -12,8 +12,8 @@
 @import 'tailwindcss/utilities.css' layer(utilities);
 @import './tokens.css' layer(base);
 
-/* Tailwind's hover: is (hover: hover)-gated; the design's hovers aren't. */
-@custom-variant hover (&:hover);
+/* Keep Tailwind's (hover: hover) guard. On iOS, revealing controls with
+ * :hover can consume the first tap on a song or its menu. */
 
 @theme {
   /* The design is measured in px (web/docs/apple-music-dom.md): p-4 is 16px at any root font size. */

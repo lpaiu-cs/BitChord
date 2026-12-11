@@ -229,7 +229,8 @@ function YouTubeLanding({ onSearch }: { onSearch: (text: string) => void }) {
         <section className="mx-(--body-gutter) my-3" aria-label="Recent searches">
           <div className="flex items-center justify-between">
             <h2 className="type-title-2-emphasized">Recent searches</h2>
-            <button className="min-h-11 type-callout-emphasized text-key" onClick={() => clearDeviceHistory('searches')}>Clear</button>
+            <button className="min-h-11 min-w-11 type-callout-emphasized text-key" aria-label="Clear recent searches"
+              onClick={() => { if (window.confirm('Clear recent searches on this device?')) clearDeviceHistory('searches'); }}>Clear</button>
           </div>
           {searches.map((text) => (
             <button key={text} className="flex min-h-11 w-full items-center gap-3 border-b border-divider text-left type-body"
@@ -316,7 +317,7 @@ export default function SearchPage() {
   const submit = (q: string) => {
     if (config.ios) {
       recordSearch(q);
-      setParams(q ? { q, type: filter } : {});
+      setParams(q ? { q, type: filter } : {}, { replace: q === query });
     } else setSearch(q);
   };
 
@@ -333,7 +334,7 @@ export default function SearchPage() {
       {config.ios && query && (
         <div className="mx-(--body-gutter) flex rounded-[9px] bg-segmented p-0.5" role="group" aria-label="Search in">
           {(Object.keys(filters) as SearchFilter[]).map((key) => (
-            <button key={key} className={`${scopeButton} min-h-10 grow`} aria-pressed={filter === key}
+            <button key={key} className={`${scopeButton} min-h-11 grow`} aria-pressed={filter === key}
               onClick={() => setParams({ q: query, type: key }, { replace: true })}>
               {filters[key]}
             </button>

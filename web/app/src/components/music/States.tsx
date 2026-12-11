@@ -4,8 +4,8 @@ import { PrefetchLink } from '@/components/PrefetchLink';
 export const stateStyles = {
   state: 'mx-auto my-20 flex max-w-[420px] flex-col items-center gap-2 px-(--body-gutter) text-center',
   title: 'type-title-2-emphasized',
-  detail: 'type-body-tall text-secondary',
-  button: 'mt-3 inline-flex h-8 items-center rounded-pill bg-key-bg px-4 type-body-emphasized text-white',
+  detail: 'type-body-tall text-secondary [overflow-wrap:anywhere]',
+  button: 'mt-3 inline-flex h-8 pointer-coarse:h-11 items-center rounded-pill bg-key-bg px-4 type-body-emphasized text-white',
 };
 
 /** In place of a YouTube page when the extension isn't installed (prompt §1): an invitation, not an error. */
@@ -26,7 +26,7 @@ export function NeedsExtension({ what = 'YouTube Music' }: { what?: string }) {
 export function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   return (
     <div className={stateStyles.state}>
-      <p className={stateStyles.title}>Couldn’t load this page</p>
+      <p role="alert" className={stateStyles.title}>Couldn’t load this page</p>
       <p className={stateStyles.detail}>{error instanceof Error ? error.message : String(error)}</p>
       <button className={stateStyles.button} onClick={onRetry}>
         Try Again
@@ -38,7 +38,7 @@ export function LoadError({ error, onRetry }: { error: unknown; onRetry: () => v
 export function EmptyState({ title, detail }: { title: string; detail?: string }) {
   return (
     <div className={stateStyles.state}>
-      <p className={stateStyles.title}>{title}</p>
+      <p role="status" className={stateStyles.title}>{title}</p>
       {detail && <p className={stateStyles.detail}>{detail}</p>}
     </div>
   );
@@ -49,7 +49,7 @@ export function LoadMoreError({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="flex items-center justify-center gap-2.5 px-(--body-gutter) pt-6 pb-10 type-callout text-secondary">
       <span>Couldn’t load more.</span>
-      <button className="type-callout-emphasized text-key" onClick={onRetry}>
+      <button className="pointer-coarse:min-h-11 type-callout-emphasized text-key" onClick={onRetry}>
         Try Again
       </button>
     </div>

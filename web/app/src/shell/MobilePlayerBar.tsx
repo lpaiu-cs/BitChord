@@ -1,3 +1,4 @@
+import { RotateCcw } from 'lucide-react';
 import { ForwardIcon, PlayPauseIcon } from '@/components/icons/Transport';
 import { Artwork } from '@/components/music/Artwork';
 import { PillLoader } from '@/components/PillLoader';
@@ -42,8 +43,8 @@ export function MobilePlayerBar() {
     >
       <div className="glass-pill relative flex h-(--player-pill-height) items-center gap-1 overflow-hidden rounded-[16px] ps-2 pe-1">
         <button
-          className="flex min-w-0 flex-1 items-center gap-3 text-start"
-          aria-label={`Now playing: ${nowPlaying.title}`}
+          className="flex h-full min-w-0 flex-1 items-center gap-3 text-start"
+          aria-label={`Open player: ${nowPlaying.title}, ${error ?? nowPlaying.artist}`}
           onPointerDown={() => void preloadFullScreenPlayer()}
           onClick={() => setFullScreen(true)}
         >
@@ -61,8 +62,8 @@ export function MobilePlayerBar() {
             )}
           </span>
         </button>
-        <button className={button} aria-label={loading ? 'Loading' : playing ? 'Pause' : 'Play'} onClick={togglePlay}>
-          {loading ? <PillLoader size={22} /> : <PlayPauseIcon playing={playing} size={28} />}
+        <button className={button} aria-label={error ? 'Retry playback' : loading ? 'Loading' : playing ? 'Pause' : 'Play'} onClick={togglePlay}>
+          {error ? <RotateCcw size={21} /> : loading ? <PillLoader size={22} /> : <PlayPauseIcon playing={playing} size={28} />}
         </button>
         <button className={button} disabled={!hasNext} aria-label="Next" onClick={next}>
           <ForwardIcon size={26} pulse={nextPulse} />

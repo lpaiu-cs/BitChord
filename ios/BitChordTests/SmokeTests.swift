@@ -140,11 +140,31 @@ final class SmokeTests: XCTestCase {
         _ = try await evaluate("document.querySelector('form[role=search]').requestSubmit(); return true")
         let rows = "document.querySelectorAll('main [data-variant=playlist] [aria-haspopup=menu]')"
         try await waitFor("\(rows).length > 1", timeout: 40)
-        _ = try await evaluate("\(rows)[0].click(); return true")
+        let largeEnough = try await evaluate("""
+            const targets = [document.querySelector('[aria-label="Clear search"]'), \(rows)[0],
+              document.querySelector('main [data-variant=playlist] button[aria-label^="Play "]')];
+            return targets.every(b => b?.offsetWidth >= 44 && b.offsetHeight >= 44);
+            """) as? Bool
+        XCTAssertEqual(largeEnough, true, "Search and track controls need a finger-sized target")
+        let offset = try await evaluate("""
+            const page = document.querySelector('main');
+            page.scrollTop = 120;
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+            return Math.round(page.scrollTop);
+            """) as? Int ?? 0
+        _ = try await evaluate("const rows = \(rows); rows[Math.min(3, rows.length - 1)].click(); return true")
         let related = "Array.from(document.querySelectorAll('[role=menuitem]')).find(b => b.innerText.includes('Related songs'))"
         try await waitFor("!!\(related)", timeout: 10)
         _ = try await evaluate("\(related).click(); return true")
         try await waitFor("location.pathname === '/browse/related' && \(rows).length > 1", timeout: 40)
+        _ = try await evaluate("document.querySelector('header button[aria-label=Back]').click(); return true")
+        try await waitFor("location.pathname === '/search' && \(rows).length > 1", timeout: 10)
+        let restored = try await evaluate("""
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+            return document.querySelector('input[type=search]').value === '아이유 밤편지'
+              && Math.abs(document.querySelector('main').scrollTop - \(offset)) <= 2;
+            """) as? Bool
+        XCTAssertEqual(restored, true, "Back should restore the search query and the same rows")
         controller.webView.load(URLRequest(url: URL(string: "bitchord://app/search")!))
         try await waitFor("location.pathname === '/search' && !!document.querySelector('main a[href^=\"/playlist/\"]')", timeout: 40)
         try await waitFor("document.body.innerText.includes('아이유 밤편지')", timeout: 10)
@@ -186,6 +206,9 @@ final class SmokeTests: XCTestCase {
         }
         // Only the bot check is about this machine; any other refusal is a finding.
         if log.range(of: "not a bot", options: .regularExpression) != nil {
+            guard !log.contains("age-restricted"), !log.contains("not asking again for 10 minutes") else {
+                return XCTFail("YouTube verification was treated as a track restriction:\n\(log)")
+            }
             throw XCTSkip("YouTube refused this machine's address:\n\(log)")
         }
         XCTFail("no track started within 90 s:\n\(log)")
