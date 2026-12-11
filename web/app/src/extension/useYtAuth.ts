@@ -31,7 +31,7 @@ export function ytAuthSnapshot(): YtAuthState {
 
 /** A key for "who is asking", which changes whenever the answers YouTube gives would. */
 export function identityOf(state: YtAuthState): string {
-  return state.signedIn && state.active ? state.active.id : 'anonymous';
+  return state.signedIn && state.active ? (state.active.profileId ?? state.active.id) : 'anonymous';
 }
 
 // Browsing can fall back to an anonymous request. Local records must wait
@@ -40,7 +40,7 @@ function confirmedIdentity(query?: { data?: YtAuthState; status: string; fetchSt
   if (query?.status !== 'success' || query.fetchStatus !== 'idle') return null;
   const state = query.data;
   if (!state || state.problem) return null;
-  if (state.signedIn) return state.active?.id || null;
+  if (state.signedIn) return state.active?.profileId || null;
   return state.browserSignedIn && state.connected ? null : 'anonymous';
 }
 

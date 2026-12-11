@@ -179,6 +179,8 @@ function photo(item: Json): string | null {
 interface StoredChannel extends YtChannel {
   authUser: string;
   pageId: string | null;
+  /** From the account switcher. Never sent across the bridge. */
+  dataSyncId?: string | null;
   /** YouTube's own choice for this login, which is the default here too. */
   selectedOnWeb: boolean;
 }
@@ -208,6 +210,7 @@ function parseChannels(root: unknown, authUser: string): StoredChannel[] {
       brand: pageId !== null,
       authUser,
       pageId,
+      dataSyncId: findString(item, 'datasyncIdToken'),
       selectedOnWeb: item.isSelected === true,
     });
   }
@@ -348,6 +351,20 @@ function publicChannel({ id, name, handle, avatarUrl, brand }: StoredChannel): Y
   return { id, name, handle, avatarUrl, brand };
 }
 
+// authUser is a position in the cookie jar. A new login can take the same
+// position. Use the login's email and the selected channel, or the account
+// switcher's data-sync identity when YouTube supplies no email. Neither
+// names, @handles nor session indices are safe as persistent storage keys.
+async function profileId(channel: StoredChannel, accounts: StoredAccount[]): Promise<string | null> {
+  const email = accounts.find((a) => a.authUser === channel.authUser)?.email?.trim().toLowerCase();
+  const sync = channel.dataSyncId?.split('||').map((part) => part.trim()).filter(Boolean).join('||');
+  const login = email && /^[^@\s]+@[^@\s]+$/.test(email) ? 'email:' + email : sync && 'sync:' + sync;
+  if (!login) return null;
+  const bytes = new TextEncoder().encode(JSON.stringify(['bitchord:profile', login, channel.pageId]));
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(hash)].map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+
 export async function authState(refresh = false): Promise<YtAuthState> {
   const prefs = await loadPrefs();
   const browserSignedIn = (await signingSecret()) !== null;
@@ -363,7 +380,7 @@ export async function authState(refresh = false): Promise<YtAuthState> {
     signedIn: active !== null,
     problem: active ? null : problem,
     accounts: list.map((a) => ({ ...a, channels: a.channels.map(publicChannel) })),
-    active: active && { ...publicChannel(active), authUser: active.authUser },
+    active: active && { ...publicChannel(active), authUser: active.authUser, profileId: await profileId(active, list) },
   };
 }
 

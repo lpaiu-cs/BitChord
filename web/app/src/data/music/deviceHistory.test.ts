@@ -16,7 +16,7 @@ const storageKey = 'bitchord:ios:history:anonymous';
 const saved = (key = storageKey) => JSON.parse(localStorage.getItem(key) ?? '{}');
 const bridge = { info: { capabilities: ['yt.auth'] } };
 const guest = { signedIn: false, browserSignedIn: false, connected: true, active: null, problem: null };
-const channel = { ...guest, browserSignedIn: true, signedIn: true, active: { id: 'channel' } };
+const channel = { ...guest, browserSignedIn: true, signedIn: true, active: { id: '0:own', profileId: 'channel' } };
 function signedOut() {
   queryClient.setQueryData(extensionQueryKey, bridge);
   queryClient.setQueryData(ytAuthQueryKey, guest);
@@ -29,6 +29,20 @@ beforeEach(() => {
 });
 
 describe('device history', () => {
+  it('never uses a recycled channel selector as a storage key, even for an older bridge', () => {
+    queryClient.setQueryData(ytAuthQueryKey, channel);
+    recordPlay(track(1));
+    setDeviceHistoryEnabled(false);
+    queryClient.setQueryData(ytAuthQueryKey, { ...channel, active: { id: '0:own', profileId: 'other' } });
+    recordSearch('separate');
+    expect(saved('bitchord:ios:history:other')).toEqual({ tracks: [], searches: ['separate'], enabled: true });
+    queryClient.setQueryData(ytAuthQueryKey, { ...channel, active: { id: '0:own' } });
+    recordSearch('unknown');
+    expect(localStorage.getItem('bitchord:ios:history:0:own')).toBeNull();
+    expect(localStorage.getItem(storageKey)).toBeNull();
+    expect(saved('bitchord:ios:history:channel')).toMatchObject({ enabled: false, tracks: [{ title: 'Song 1' }] });
+  });
+
   it('keeps a paused channel private before detection, during a delayed auth read and after a failed refresh', async () => {
     queryClient.setQueryData(ytAuthQueryKey, channel);
     setDeviceHistoryEnabled(false);
