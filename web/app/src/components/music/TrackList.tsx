@@ -12,6 +12,7 @@ import { isTrackRowCurrent } from './nowPlayingMatch';
 import { PlayingIndicator } from './PlayingIndicator';
 import { TrackMenu } from './TrackMenu';
 import { isCoarsePointer } from '@/lib/platform';
+import { config } from '@/config';
 
 type Variant = 'album' | 'playlist';
 
@@ -84,7 +85,7 @@ function Artists({ artists }: { artists: ArtistRef[] }) {
 
 const time: Record<Variant, string> = {
   album: 'relative justify-end pe-3 type-body tabular-nums',
-  playlist: 'relative justify-end pe-[18px] type-body tabular-nums',
+  playlist: config.ios ? 'relative justify-end pe-11 type-callout tabular-nums' : 'relative justify-end pe-[18px] type-body tabular-nums',
 };
 
 interface RowProps {
@@ -115,7 +116,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
       data-variant={variant}
       data-current={current || undefined}
       data-unavailable={unavailable}
-      title={unavailable === 'matching' ? 'Looking for this on YouTube Music…' : unavailable === 'missing' ? 'Not found on YouTube Music' : undefined}
+      title={unavailable === 'matching' ? 'Looking for this on YouTube…' : unavailable === 'missing' ? 'No match found' : undefined}
       onDoubleClick={(e) => {
         // On a touch screen the first tap already played it (below); the second would pause it again.
         if (!isCoarsePointer()) onPlay();
@@ -198,7 +199,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
       )}
       <div className={`${cell} ${time[variant]} ${dimmed}`}>
         {/* The ⋯ button (TrackMenu) takes the time's place on hover, as Apple's rows do. */}
-        <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible pointer-coarse:invisible'}>
+        <span className={unavailable || (config.ios && variant === 'playlist') ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible pointer-coarse:invisible'}>
           {unavailable === 'missing' ? 'Not found' : formatDuration(track.durationSec)}
         </span>
         {!unavailable && (

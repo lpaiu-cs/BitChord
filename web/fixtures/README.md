@@ -19,6 +19,7 @@ All captures are anonymous: no cookies, no account. The probe track is Radiohead
 | `search-suggestions.json` | `music/get_search_suggestions` with `input: "radioh"` |
 | `search-all.json`, `search-songs.json`, `search-albums.json` | `search`, with no filter / with the `SearchFilter` params from `shared/.../model/Models.kt` |
 | `browse-artist.json`, `browse-album.json`, `browse-playlist.json` | `browse` with the first `UC…` / `MPREb_…` / `VL…` id found in the searches |
+| `browse-album-kr-greyed.json` | IU, *Palette* (`MPREb_WOciJ8HA7tx`), captured manually in Korea on 2026-12-10 with `gl: KR`. All ten Music rows are greyed out. Only the album header, track shelf and canonical playlist metadata are retained, with tracking fields removed. |
 | `next-radio.json` | `next` with `playlistId: RDAMVM<videoId>`, `isAudioOnly` |
 | `player-web-remix-no-potoken.json` | `player` with **no PO token**: `UNPLAYABLE`, "The page needs to be reloaded." The baseline that phase 3 has to beat |
 

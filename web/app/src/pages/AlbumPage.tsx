@@ -2,7 +2,8 @@ import { useParams } from 'react-router';
 import { DetailHeader } from '@/components/music/DetailHeader';
 import { playList, shuffleList } from '@/components/music/play';
 import { Shelves } from '@/components/music/ShelfView';
-import { LoadError, NeedsExtension } from '@/components/music/States';
+import { EmptyState, LoadError, NeedsExtension } from '@/components/music/States';
+import { config } from '@/config';
 import { TrackList } from '@/components/music/TrackList';
 import { useAlbumMotion } from '@/data/apple/motionArt';
 import { useAlbum, useYouTubeReady } from '@/data/music/queries';
@@ -49,6 +50,9 @@ export default function AlbumPage() {
         fallbackArtists={data.artists}
         source={context.source}
       />
+      {config.ios && !tracks.length && (
+        <EmptyState title="No available tracks" detail="Try searching YouTube for a song or another edition of this album." />
+      )}
       <footer className={detailFooter}>
         <p>{data.subtitle}</p>
         <p>{data.meta}</p>

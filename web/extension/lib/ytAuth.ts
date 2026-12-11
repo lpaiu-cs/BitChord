@@ -179,6 +179,8 @@ function photo(item: Json): string | null {
 interface StoredChannel extends YtChannel {
   authUser: string;
   pageId: string | null;
+  /** From the account switcher. Never sent across the bridge. */
+  dataSyncId?: string | null;
   /** YouTube's own choice for this login, which is the default here too. */
   selectedOnWeb: boolean;
 }
@@ -208,6 +210,7 @@ function parseChannels(root: unknown, authUser: string): StoredChannel[] {
       brand: pageId !== null,
       authUser,
       pageId,
+      dataSyncId: findString(item, 'datasyncIdToken'),
       selectedOnWeb: item.isSelected === true,
     });
   }
@@ -348,6 +351,17 @@ function publicChannel({ id, name, handle, avatarUrl, brand }: StoredChannel): Y
   return { id, name, handle, avatarUrl, brand };
 }
 
+// The switcher's account||delegated identity is independent of the login
+// slot and editable email. Retain both parts for managed channels. Without
+// an account identifier, keep persistent records unavailable.
+async function profileId(channel: StoredChannel): Promise<string | null> {
+  const [account, delegated] = channel.dataSyncId?.split('||').map((part) => part.trim()) ?? [];
+  if (!account) return null;
+  const bytes = new TextEncoder().encode(JSON.stringify(['bitchord:profile', account, delegated || null, channel.pageId]));
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(hash)].map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+
 export async function authState(refresh = false): Promise<YtAuthState> {
   const prefs = await loadPrefs();
   const browserSignedIn = (await signingSecret()) !== null;
@@ -363,7 +377,7 @@ export async function authState(refresh = false): Promise<YtAuthState> {
     signedIn: active !== null,
     problem: active ? null : problem,
     accounts: list.map((a) => ({ ...a, channels: a.channels.map(publicChannel) })),
-    active: active && { ...publicChannel(active), authUser: active.authUser },
+    active: active && { ...publicChannel(active), authUser: active.authUser, profileId: await profileId(active) },
   };
 }
 

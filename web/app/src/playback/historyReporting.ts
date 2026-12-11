@@ -157,7 +157,10 @@ async function open(videoId: string): Promise<void> {
       session = { videoId, cpn, tracking, reported: 0, flushingTo: 0, atrSent: false, heard: 0 };
       trackLog.i(`history: play registered for ${videoId} (HTTP ${status})`);
       // Recently Played on Home reads that history.
-      setTimeout(() => void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'recent'] }), 3_000);
+      setTimeout(() => {
+        void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'recent'] });
+        void queryClient.invalidateQueries({ queryKey: ['music', 'youtube-history'] });
+      }, 3_000);
       return;
     } catch (error) {
       trackLog.w(`history: registering ${videoId} failed (attempt ${attempt}/${OPEN_ATTEMPTS}): ${String(error)}`);

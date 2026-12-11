@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Minus, MoreHorizontal, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ListMusic, Minus, MoreHorizontal, Plus } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
@@ -45,6 +45,7 @@ import {
   useSignedIn,
 } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
+import { forgetPlay } from '@/data/music/deviceHistory';
 import { ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { useUpgrades } from '@/addons/upgrade';
 import { config } from '@/config';
@@ -479,6 +480,14 @@ function TrackMenuItems({
       )}
 
       <MenuSeparator />
+      {config.ios && !isAddonTrack && (
+        <MenuItem
+          icon={<ListMusic size={17} />}
+          onSelect={() => go(async () => '/browse/related?params=' + encodeURIComponent(track.videoId))}
+        >
+          Related songs
+        </MenuItem>
+      )}
       {!isAddonTrack && (
         <MenuItem
           icon={<RadioIcon size={17} />}
@@ -504,6 +513,11 @@ function TrackMenuItems({
       >
         Download
       </MenuItem>
+      {config.ios && !nowPlaying && source?.type === 'library' && source.id === 'device-history' && (
+        <MenuItem icon={<HistoryIcon size={17} />} onSelect={() => { onClose(); forgetPlay(track.videoId); }}>
+          Remove from this device’s history
+        </MenuItem>
+      )}
       {historyToken && (
         <MenuItem
           icon={<HistoryIcon size={17} />}

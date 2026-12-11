@@ -1,5 +1,6 @@
 import type { SpotifyPlaylist, SpotifyTrack } from '@bitchord/shared/bridge';
-import { best, type MatchCandidate } from '@/data/match/trackMatcher';
+import { config } from '@/config';
+import { best, sharesArtist, type MatchCandidate } from '@/data/match/trackMatcher';
 import { searchSongs } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
 import { getBridge } from '@/extension/bridge';
@@ -75,10 +76,28 @@ export function candidateOf(track: Track): MatchCandidate {
 
 const matched = new Map<string, Track | null>();
 
+/** A label or lyrics channel uploads "Artist - Title" under its own name.
+ * Use an explicit matching credit for scoring, keeping version markers.
+ * A similarly timed upload by an unrelated artist isn't a safe fallback. */
+function videoCandidate(track: Track, artist: string) {
+  const candidate = candidateOf(track);
+  const direct = sharesArtist(artist, candidate.artist);
+  const parts = /^(.*?)\s+[-–—_|]\s+(.+)$/u.exec(track.title);
+  if (parts && sharesArtist(artist, parts[1]!.replace(/[\[\]()]/g, ' '))) {
+    candidate.artist = artist;
+    candidate.title = parts[2]!;
+  } else if (!direct) {
+    return null;
+  }
+  // A concert/fancam label frequently follows the title without brackets.
+  // Make the usual version check see it, even after stripping a credit.
+  if (/콘서트|직캠|\b(?:concert|fan\s*cam|stage\s*cam)\b/i.test(track.title)) candidate.title += ' (live)';
+  return { ...candidate, track, direct };
+}
+
 /**
- * The YouTube Music song that is [track], or null if there is none:
- * the best candidate by title, artist, length and album, and failing that
- * the search's first hit (SpotifyImporter.matchTrack).
+ * Score by title, artist, version and runtime. The original Music-only
+ * importer also accepts the first song. WEB results can be unrelated videos.
  */
 export async function matchToYouTube(track: SpotifyTrack): Promise<Track | null> {
   if (matched.has(track.id)) return matched.get(track.id)!;
@@ -90,8 +109,16 @@ export async function matchToYouTube(track: SpotifyTrack): Promise<Track | null>
     durationSec: track.durationMs > 0 ? Math.round(track.durationMs / 1000) : null,
     album: track.album,
   };
-  const scored = best(candidates.map((c) => ({ ...candidateOf(c), track: c })), target);
-  const found = scored?.track ?? candidates[0] ?? null;
+  let found: Track | null;
+  if (config.ios) {
+    const videos = candidates.map((c) => videoCandidate(c, track.artist)).filter((v) => v !== null);
+    const recording = { ...target, isVideo: true };
+    const direct = videos.filter((v) => v.direct && v.durationSec && target.durationSec && Math.abs(v.durationSec - target.durationSec) <= 3);
+    found = (best(direct, recording) ?? best(videos, recording))?.track ?? null;
+  } else {
+    const scored = best(candidates.map((c) => ({ ...candidateOf(c), track: c })), target);
+    found = scored?.track ?? candidates[0] ?? null;
+  }
   const result = found && { ...found, thumbnail: found.thumbnail ?? track.imageUrl };
   matched.set(track.id, result);
   return result;

@@ -42,7 +42,7 @@ export interface HttpResponse {
 
 /** One identity requests can act as: a Google login's own channel, or one of its brand channels. */
 export interface YtChannel {
-  /** Opaque and stable: what `yt.selectChannel` takes. */
+  /** Selection key for this browser session. Do not use it for persistent data. */
   id: string;
   name: string;
   /** The @handle or byline YouTube shows under the name. */
@@ -74,7 +74,11 @@ export interface YtAuthState {
   signedIn: boolean;
   accounts: YtAccount[];
   /** The channel in use, from `accounts`; null when not signed in. */
-  active: (YtChannel & { authUser: string }) | null;
+  active: (YtChannel & {
+    authUser: string;
+    /** Account and channel digest, absent on older bridges or when the account can't be identified. */
+    profileId?: string | null;
+  }) | null;
   /** Signed in to the browser but no account could be read: what YouTube answered, for display. */
   problem: string | null;
 }

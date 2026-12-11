@@ -1,6 +1,7 @@
 import { Search, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { config } from '@/config';
 import { useSuggestions } from '@/data/music/queries';
 import type { MusicItem } from '@/data/music/types';
 import { Artwork } from './Artwork';
@@ -45,6 +46,7 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
 
   const pick = (option: Option | undefined) => {
     if (menuOpen.current) return;
+    if (config.ios) input.current?.blur();
     setOpen(false);
     setActive(-1);
     if (!option) return onSearch(value.trim());
@@ -73,7 +75,8 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
           className="h-[38px] w-full rounded-pill border border-search-border bg-page pt-1.5 pr-[30px] pb-[5px] pl-7 type-body text-primary placeholder:text-tertiary [&::-webkit-search-cancel-button]:hidden"
           type="search"
           value={value}
-          placeholder="Artists, Songs, Lyrics, and More"
+          placeholder={config.ios ? 'Search YouTube for songs or playlists' : 'Artists, Songs, Lyrics, and More'}
+          enterKeyHint="search"
           aria-label="Search"
           role="combobox"
           aria-expanded={showList}
@@ -89,6 +92,7 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
           onFocus={() => setOpen(true)}
           onBlur={() => setTimeout(() => { if (!menuOpen.current) setOpen(false); }, 120)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'ArrowDown') {
               e.preventDefault();
               setActive((i) => Math.min(i + 1, options.length - 1));
@@ -103,14 +107,16 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
         {value && (
           <button
             type="button"
-            className="absolute right-[9px] grid size-4 place-items-center rounded-full bg-tertiary text-page"
+            className="absolute right-0 grid size-9 place-items-center rounded-full text-page"
             aria-label="Clear"
             onClick={() => {
               setValue('');
+              setActive(-1);
+              if (config.ios && initial) onSearch('');
               input.current?.focus();
             }}
           >
-            <X size={12} strokeWidth={3} />
+            <X className="rounded-full bg-tertiary p-0.5" size={16} strokeWidth={3} />
           </button>
         )}
       </form>
@@ -118,7 +124,7 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
         // The dropdown: 302px of glass, 3px under the field.
         <ul
           id={listId}
-          className="absolute top-[calc(100%+3px)] left-0 z-(--z-contextual-menus) max-h-[min(700px,70vh)] w-[302px] overflow-y-auto rounded-[9px] border border-[#00000033] bg-thick-material py-1.5 shadow-[inset_0_0_0_1px_#ffffff33,0_8px_40px_#0000008c] [backdrop-filter:blur(60px)_saturate(2.2)]"
+          className="absolute top-[calc(100%+3px)] left-0 z-(--z-contextual-menus) max-h-[min(700px,70vh)] w-[302px] max-sm:max-h-[40dvh] max-sm:w-full overflow-y-auto rounded-[9px] border border-[#00000033] bg-thick-material py-1.5 shadow-[inset_0_0_0_1px_#ffffff33,0_8px_40px_#0000008c] [backdrop-filter:blur(60px)_saturate(2.2)]"
           role="listbox"
         >
           {options.map((option, i) => {
@@ -177,7 +183,7 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
 
 // A suggestion row; hover or keyboard selection paints it in the key colour, white text.
 const optionRow = 'group/option mx-1.5 cursor-default rounded-[3px] data-active:bg-key-bg data-active:text-white';
-const hint = `${optionRow} grid grid-cols-[16px_minmax(0,1fr)] items-center p-1 type-body text-secondary`;
+const hint = `${optionRow} grid grid-cols-[16px_minmax(0,1fr)] items-center p-1 type-body text-secondary pointer-coarse:min-h-11 pointer-coarse:gap-2`;
 const lockup = `${optionRow} mt-1.5 grid items-center gap-x-2.5 p-1.5`;
 const lockupCols = 'grid-cols-[46px_minmax(0,1fr)]';
 const lockupMenuCols = 'grid-cols-[46px_minmax(0,1fr)_auto]';

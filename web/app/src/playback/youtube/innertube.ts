@@ -44,13 +44,42 @@ export function getSignedInnertube(): Promise<Innertube> {
   return signedInstance;
 }
 
-/** The instance browse requests should use: signed in when the user is, anonymous otherwise. */
-export async function getMusicClient(): Promise<Innertube> {
+async function signedInForBrowse(): Promise<boolean> {
   const auth = await ensureYtAuth().catch(() => null);
   // A failed auth read browses anonymously, and says so, so the answer that
   // does come later reloads what was read meanwhile (useYtAuth.adopt).
   noteMusicIdentity(auth ? identityOf(auth) : 'anonymous');
-  return auth?.signedIn ? getSignedInnertube() : getInnertube();
+  return !!auth?.signedIn;
+}
+
+/** The instance browse requests should use: signed in when the user is, anonymous otherwise. */
+export async function getMusicClient(): Promise<Innertube> {
+  return await signedInForBrowse() ? getSignedInnertube() : getInnertube();
+}
+
+// WEB search, watch queues and lists need neither the player script nor its
+// IndexedDB cache. They can run while the streaming client is starting up.
+const discovery = new Map<boolean, Promise<Innertube>>();
+
+export async function getDiscoveryClient(as: 'public' | 'current' | 'signed'): Promise<Innertube> {
+  const signed = as === 'signed' || (as === 'current' && await signedInForBrowse());
+  const existing = discovery.get(signed);
+  if (existing) return existing;
+  const creating = import('youtubei.js/web').then(async ({ Innertube }) => {
+    const yt = await Innertube.create({
+      fetch: signed ? signedFetch : simpleRequestFetch,
+      generate_session_locally: true,
+      retrieve_innertube_config: false,
+      retrieve_player: false,
+    });
+    yt.session.logged_in = signed;
+    return yt;
+  }).catch((error: unknown) => {
+    discovery.delete(signed);
+    throw error;
+  });
+  discovery.set(signed, creating);
+  return creating;
 }
 
 /** The Android Music version YouTube currently serves timed lyrics to. */
@@ -114,6 +143,13 @@ const SAFELISTED = new Set(['accept', 'accept-language', 'content-language']);
 async function simpleRequestFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const request = input instanceof Request ? input : null;
   const url = new URL(request ? request.url : input.toString());
+
+  // YouTube.js decodes completions with Response.text() (UTF-8), but
+  // YouTube can default to a legacy Korean encoding without an explicit oe.
+  if (url.hostname === 'suggestqueries-clients6.youtube.com' && url.pathname === '/complete/search') {
+    url.searchParams.set('oe', 'utf-8');
+    return fetch(url, { credentials: 'omit', signal: init?.signal });
+  }
 
   if (!YOUTUBE_HOSTS.has(url.hostname) || url.pathname.startsWith('/api/jnn/')) {
     return fetch(input, init);

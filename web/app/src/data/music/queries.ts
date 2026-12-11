@@ -8,6 +8,7 @@ import {
 } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { DetectedExtension } from '@bitchord/shared/bridge';
+import { config } from '@/config';
 import { extensionQueryKey, useExtension } from '@/extension/useExtension';
 import { useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
@@ -24,7 +25,7 @@ import {
   fetchLikeStatus,
   fetchPlaylist,
   fetchPlaylistOptions,
-  fetchSearch,
+  fetchCatalogSearch,
   fetchSuggestions,
   setListSaved,
   setTrackLiked,
@@ -52,7 +53,7 @@ export const exploreQuery = () =>
 export const categoriesQuery = () =>
   queryOptions({ queryKey: ['music', 'categories'], queryFn: fetchCategories, staleTime: 60 * 60_000 });
 export const searchQuery = (query: string) =>
-  queryOptions({ queryKey: ['music', 'search', query], queryFn: () => fetchSearch(query), staleTime: STALE });
+  queryOptions({ queryKey: ['music', 'search', query], queryFn: () => fetchCatalogSearch(query), staleTime: STALE });
 export const browseQuery = (link: BrowseLink) =>
   queryOptions({ queryKey: ['music', 'browse', link.browseId, link.params], queryFn: () => fetchBrowse(link), staleTime: STALE });
 
@@ -162,6 +163,7 @@ export function prefetchPageData(pathname: string): void {
   else if (kind === 'artist') void queryClient.prefetchQuery(artistQuery(decoded));
   else if (kind === 'playlist') void queryClient.prefetchInfiniteQuery(playlistQuery(decoded));
   else if (kind === 'library' && isLibrarySection(decoded) && ytAuthSnapshot().signedIn) {
+    if (config.ios && (decoded === 'recent' || decoded === 'made-for-you')) return;
     void queryClient.prefetchInfiniteQuery(libraryQuery(decoded));
   }
 }
