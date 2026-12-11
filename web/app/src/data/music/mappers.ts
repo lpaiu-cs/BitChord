@@ -287,12 +287,59 @@ function headerInfo(header: YTNodes.MusicResponsiveHeader | null | undefined): H
   };
 }
 
-export function mapAlbum(id: string, album: Pick<YTMusic.Album, 'header' | 'contents' | 'sections' | 'url'>): AlbumPage {
+interface AlbumShelf {
+  musicShelfRenderer?: { contents?: { musicResponsiveListItemRenderer?: {
+    musicItemRendererDisplayPolicy?: string;
+    playlistItemData?: { videoId?: string };
+    index?: { runs?: { text?: string }[]; simpleText?: string };
+  } }[] };
+}
+
+// A grey row's title can point at a subscription dialog. YouTube.js
+// classifies it as unknown and drops its id. Keep only the numbered ids
+// from the album's own track list, never ids from related releases.
+export function greyedAlbumIds(raw: unknown): Map<number, string> {
+  const data = raw as { contents?: { twoColumnBrowseResultsRenderer?: {
+    secondaryContents?: { sectionListRenderer?: { contents?: AlbumShelf[] } };
+  } } };
+  const shelves = data?.contents?.twoColumnBrowseResultsRenderer?.secondaryContents?.sectionListRenderer?.contents;
+  const rows = shelves?.find((s) => s.musicShelfRenderer)?.musicShelfRenderer?.contents ?? [];
+  const ids = new Map<number, string>();
+  for (const item of rows) {
+    const row = item.musicResponsiveListItemRenderer;
+    if (row?.musicItemRendererDisplayPolicy !== 'MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT') continue;
+    const index = Number(row.index?.runs?.[0]?.text ?? row.index?.simpleText);
+    const id = row.playlistItemData?.videoId;
+    if (Number.isInteger(index) && index > 0 && id && /^[\w-]{11}$/.test(id)) ids.set(index, id);
+  }
+  return ids;
+}
+
+export function mapAlbum(
+  id: string,
+  album: Pick<YTMusic.Album, 'header' | 'contents' | 'sections' | 'url'>,
+  publicTracks?: ReadonlyMap<number, Track>,
+): AlbumPage {
   const listId = album.url ? new URL(album.url).searchParams.get('list') : null;
+  const info = headerInfo(album.header as YTNodes.MusicResponsiveHeader | undefined);
+  const tracks = album.contents.map((row) => {
+    const original = mapTrack(row);
+    if (original || !publicTracks) return original;
+    const index = Number(text(row.index));
+    const track = publicTracks.get(index);
+    if (!track) return null;
+    const time = text(row.fixed_columns?.[0]?.title);
+    const seconds = /^\d+(?::\d{2}){1,2}$/.test(time) ? time.split(':').reduce((s, part) => s * 60 + Number(part), 0) : null;
+    return {
+      ...track, index, title: row.title?.trim() || track.title,
+      durationSec: seconds ?? track.durationSec, explicit: explicitOf(row.badges) || track.explicit,
+      album: { id, name: info.title }, thumbnail: info.thumbnail ?? track.thumbnail,
+    };
+  });
   return {
     id,
-    ...headerInfo(album.header as YTNodes.MusicResponsiveHeader | undefined),
-    tracks: album.contents.map(mapTrack).filter((t): t is Track => !!t),
+    ...info,
+    tracks: tracks.filter((t): t is Track => !!t),
     playlistId: listId,
     more: mapShelves(album.sections),
   };

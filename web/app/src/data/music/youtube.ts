@@ -1,7 +1,8 @@
 import type { Innertube, YT, YTNodes } from 'youtubei.js/web';
 import { getDiscoveryClient } from '@/playback/youtube/innertube';
 import type { Paged, Radio } from './api';
-import type { MusicItem, PlaylistPage, Shelf, Track } from './types';
+import { greyedAlbumIds, mapAlbum } from './mappers';
+import type { AlbumPage, MusicItem, PlaylistPage, Shelf, Track } from './types';
 import { cover, youtubePlaylistItem, youtubeTracks } from './youtubeMappers';
 
 // YouTube WEB, for the iOS player. Only a continuation handle escapes with
@@ -104,6 +105,38 @@ export async function youtubeRadio(videoId: string): Promise<Radio> {
     candidates: uniqueById(tracks).map((track) => ({ track, isVideo: true })),
     seedIsVideo: true,
   };
+}
+
+/** Keep Music's album metadata. Only fill a disabled row when its exact
+ * video is also listed on the release's public YouTube playlist. */
+export async function youtubeAlbum(id: string): Promise<AlbumPage> {
+  const yt = await getDiscoveryClient('current');
+  const { YTMusic } = await import('youtubei.js/web');
+  const response = await yt.actions.execute('/browse', { browseId: id, client: 'YTMUSIC' });
+  const album = new YTMusic.Album(response);
+  const page = mapAlbum(id, album);
+  if (page.tracks.length === album.contents.length || !page.playlistId?.startsWith('OLAK5uy')) return page;
+  const missing = greyedAlbumIds(response.data);
+  if (!missing.size) return page;
+  const available = new Map<number, Track>();
+  try {
+    const web = await getDiscoveryClient('public');
+    const list = await web.getPlaylist(page.playlistId);
+    let chunk = mapPage(list, (p) => youtubeTracks(p.items));
+    for (;;) {
+      const videos = new Map(chunk.data.map((t) => [t.videoId, t]));
+      for (const [index, videoId] of missing) {
+        const match = videos.get(videoId);
+        if (match) available.set(index, match);
+      }
+      if (available.size === missing.size || !chunk.next) break;
+      chunk = await chunk.next();
+    }
+  } catch (error) {
+    // A partial list remains useful. An entirely failed fetch should offer Retry.
+    if (!page.tracks.length && !available.size) throw error;
+  }
+  return available.size ? mapAlbum(id, album, available) : page;
 }
 
 export async function youtubePlaylist(id: string): Promise<{ page: PlaylistPage; more: Paged<Track[]>['next'] }> {

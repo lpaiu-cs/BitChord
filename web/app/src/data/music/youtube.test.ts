@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { YTNodes } from 'youtubei.js';
-import { fetchBrowse, fetchHome, fetchPlaylist, fetchRadio, fetchSuggestions, searchSongs } from './api';
+import { YTMusic, YTNodes } from 'youtubei.js';
+import { fetchAlbum, fetchBrowse, fetchHome, fetchPlaylist, fetchRadio, fetchSuggestions, searchSongs } from './api';
+import { mapAlbum } from './mappers';
 import { searchYouTubePlaylists, searchYouTubeVideos, youtubeHistory } from './youtube';
 import { youtubeTracks } from './youtubeMappers';
 
@@ -10,7 +12,7 @@ const { search, getHistory, execute, getPlaylist, getSearchSuggestions } = vi.ho
 vi.mock('@/config', () => ({ config: { ios: true } }));
 vi.mock('@/playback/youtube/innertube', () => ({
   getDiscoveryClient: async (as: string) => {
-    if (as === 'public') return { search, getSearchSuggestions };
+    if (as === 'public') return { search, getSearchSuggestions, getPlaylist };
     if (as === 'current') return { actions: { execute }, getPlaylist };
     if (as === 'signed') return { getHistory };
     throw new Error('unexpected client');
@@ -42,6 +44,53 @@ const watch = (contents: unknown[], related: unknown[] = []) => ({
 });
 
 beforeEach(() => vi.resetAllMocks());
+
+describe('Korean albums with greyed Music rows', () => {
+  const id = 'MPREb_WOciJ8HA7tx';
+  const capture = (name = 'browse-album-kr-greyed') => JSON.parse(
+    readFileSync(new URL(`../../../../fixtures/innertube/${name}.json`, import.meta.url), 'utf8'),
+  );
+  const rows = (data: ReturnType<typeof capture>) =>
+    data.contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer.contents[0].musicShelfRenderer.contents;
+
+  it('recovers the ten Palette tracks by public video id in album order, including older playlist pages', async () => {
+    const data = capture();
+    expect(mapAlbum(id, new YTMusic.Album({ success: true, status_code: 200, data } as never)).tracks).toEqual([]);
+    const videos = rows(data).map((row: { musicResponsiveListItemRenderer: { playlistItemData: { videoId: string } } }) =>
+      lockup('VIDEO', row.musicResponsiveListItemRenderer.playlistItemData.videoId));
+    execute.mockResolvedValue({ success: true, status_code: 200, data });
+    getPlaylist.mockResolvedValue({ items: videos.slice(5), has_continuation: true,
+      getContinuation: async () => ({ items: [lockup(), ...videos.slice(0, 5)] }) });
+    const album = await fetchAlbum(id);
+    expect(getPlaylist).toHaveBeenCalledWith('OLAK5uy_luFMOW_sxoO68xckOcm-uJOIPFquAZpj4');
+    expect(album.title).toBe('Palette');
+    expect(album.tracks).toHaveLength(10);
+    expect(album.tracks[0]).toMatchObject({ videoId: '8ykMyNHAdKk', index: 1, durationSec: 177 });
+    expect(album.tracks[7]).toMatchObject({ videoId: '6744glqD6lk', index: 8, durationSec: 254 });
+    expect(album.tracks[7]?.title).toContain('밤편지');
+    expect(album.tracks.map((t) => t.index)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  it('preserves Music tracks and only adds exact publicly available matches, keeping original numbering', async () => {
+    const data = capture();
+    rows(data)[0] = rows(capture('browse-album'))[0];
+    execute.mockResolvedValue({ success: true, status_code: 200, data });
+    getPlaylist.mockResolvedValue({ items: [lockup(), lockup('VIDEO', '6744glqD6lk'),
+      { type: 'PlaylistVideo', id: '2C1Jg04INb4', is_playable: false }] });
+    const album = await fetchAlbum(id);
+    expect(album.tracks.map((t) => t.index)).toEqual([1, 8]);
+    getPlaylist.mockRejectedValue(new Error('offline'));
+    expect((await fetchAlbum(id)).tracks).toEqual(album.tracks.slice(0, 1));
+  });
+
+  it('does no extra request for a complete album and allows retry on a failed empty one', async () => {
+    execute.mockResolvedValueOnce({ data: capture('browse-album') }).mockResolvedValueOnce({ data: capture() });
+    expect((await fetchAlbum(id)).tracks.length).toBeGreaterThan(0);
+    expect(getPlaylist).not.toHaveBeenCalled();
+    getPlaylist.mockRejectedValue(new Error('offline'));
+    await expect(fetchAlbum(id)).rejects.toThrow('offline');
+  });
+});
 
 describe('YouTube WEB on iOS', () => {
   it('maps classic and lockup rows, excluding unplayable items, Shorts and other cards', () => {

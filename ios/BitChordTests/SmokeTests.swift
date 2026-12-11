@@ -152,6 +152,17 @@ final class SmokeTests: XCTestCase {
         try await waitFor("location.pathname.startsWith('/playlist/') && \(rows).length > 1", timeout: 40)
     }
 
+    func testAlbumTrackList() async throws {
+        controller.webView.load(URLRequest(url: URL(string: "bitchord://app/album/MPREb_WOciJ8HA7tx")!))
+        let tracks = "document.querySelectorAll('main [data-variant=album] button[aria-label^=Play]:enabled')"
+        try await waitFor("location.pathname === '/album/MPREb_WOciJ8HA7tx' && \(tracks).length > 0", timeout: 45)
+        let available = try await evaluate("""
+            const buttons = Array.from(document.querySelectorAll('main button:enabled'));
+            return buttons.some(b => b.innerText.trim() === 'Play') && buttons.some(b => b.getAttribute('aria-label') === 'Shuffle');
+            """) as? Bool
+        XCTAssertEqual(available, true)
+    }
+
     func testATrackPlays() async throws {
         // The Debug page's test set: its first button plays a track through the whole engine.
         controller.webView.load(URLRequest(url: URL(string: "bitchord://app/debug")!))

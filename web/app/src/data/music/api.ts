@@ -1,6 +1,6 @@
 import type { YTMusic, YTNodes } from 'youtubei.js/web';
 import { config } from '@/config';
-import { searchYouTubeVideos, youtubeHome, youtubePlaylist, youtubeRadio, youtubeShelves } from './youtube';
+import { searchYouTubeVideos, youtubeAlbum, youtubeHome, youtubePlaylist, youtubeRadio, youtubeShelves } from './youtube';
 import { youtubeSuggestions } from './youtubeMappers';
 import type { Candidate } from '@/playback/queue/builder';
 import { getDiscoveryClient, getInnertube, getMusicClient, getSignedInnertube } from '@/playback/youtube/innertube';
@@ -125,6 +125,7 @@ export async function fetchSuggestions(input: string): Promise<Suggestions> {
 }
 
 export async function fetchAlbum(id: string): Promise<AlbumPage> {
+  if (config.ios && id.startsWith('MPR')) return youtubeAlbum(id);
   const yt = await getMusicClient();
   return mapAlbum(id, await yt.music.getAlbum(id));
 }
