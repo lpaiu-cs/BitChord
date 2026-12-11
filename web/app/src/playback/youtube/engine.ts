@@ -36,6 +36,7 @@ import {
   resolveAhead,
   resolvePlayer,
   UnplayableError,
+  VerificationRequiredError,
   type PlayerClientName,
   type ResolvedPlayer,
 } from './resolver';
@@ -322,6 +323,7 @@ export class YouTubeEngine {
         try {
           resolved = await timed('player request', videoId, () => resolvePlayer(yt, videoId, skip, signed));
         } catch (error) {
+          if (error instanceof VerificationRequiredError) throw error;
           if (premiumRoute) {
             leavePremiumRoute(describe(error));
             attempt = -1;
@@ -369,7 +371,11 @@ export class YouTubeEngine {
           skip.add(resolved.client);
           // On iOS there is no other client to move to, and a slow network
           // isn't the client's fault: the next play asks it again.
-          if (!config.ios) excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
+          if (config.ios) {
+            trackLog.w(`Audio file failed: ${describe(error)}`, videoId);
+            throw new Error('Couldn’t load the audio. Try again or choose another song.', { cause: error });
+          }
+          excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
           if (premiumRoute && attempt === CLIENT_ATTEMPTS - 1) {
             leavePremiumRoute(describe(error));
             attempt = -1;
@@ -1111,7 +1117,7 @@ export class YouTubeEngine {
       } catch (error) {
         if (error instanceof SupersededError || generation !== this.generation) return;
         failure = error;
-        if (error instanceof UnplayableError) break;
+        if (error instanceof UnplayableError || error instanceof VerificationRequiredError) break;
         trackLog.w(`fresh URL attempt ${attempt + 1} of ${PLAIN_FILE_RELOAD_PAUSES_MS.length} failed: ${describe(error)}`, videoId);
       }
     }

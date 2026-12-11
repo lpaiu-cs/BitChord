@@ -16,7 +16,7 @@ import { config } from '@/config';
 
 type Variant = 'album' | 'playlist';
 
-const ROW_HEIGHT: Record<Variant, number> = { album: 46, playlist: 54 };
+const ROW_HEIGHT: Record<Variant, number> = { album: config.ios ? 54 : 46, playlist: 54 };
 /** Below this, plain rows: an album or a short playlist gains nothing from virtualizing. */
 const VIRTUALIZE_FROM = 80;
 
@@ -57,7 +57,8 @@ const row = [
 ].join(' ');
 
 const rowVariant: Record<Variant, string> = {
-  album: 'h-[46px] grid-cols-[minmax(0,1fr)_auto] rounded-row [content-visibility:auto] [contain-intrinsic-size:auto_46px]',
+  album: config.ios ? 'h-[54px] grid-cols-[minmax(0,1fr)_auto] rounded-row'
+    : 'h-[46px] grid-cols-[minmax(0,1fr)_auto] rounded-row [content-visibility:auto] [contain-intrinsic-size:auto_46px]',
   playlist: `h-[54px] ${playlistColumns} rounded-[12px] [content-visibility:auto] [contain-intrinsic-size:auto_54px] max-md:grid-cols-[minmax(0,1fr)_auto]`,
 };
 
@@ -84,8 +85,8 @@ function Artists({ artists }: { artists: ArtistRef[] }) {
 }
 
 const time: Record<Variant, string> = {
-  album: 'relative justify-end pe-3 type-body tabular-nums',
-  playlist: config.ios ? 'relative justify-end pe-11 type-callout tabular-nums' : 'relative justify-end pe-[18px] type-body tabular-nums',
+  album: config.ios ? 'relative w-11 justify-end type-callout' : 'relative justify-end pe-3 type-body tabular-nums',
+  playlist: config.ios ? 'relative justify-end ps-2 pe-12 type-callout tabular-nums' : 'relative justify-end pe-[18px] type-body tabular-nums',
 };
 
 interface RowProps {
@@ -151,21 +152,22 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
             </span>
           )}
           <button
-            className={`absolute inset-0 grid place-items-center rounded-artwork-sm opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 group-data-unavailable/row:hidden ${
+            className={config.ios ? 'absolute size-11 rounded-artwork-sm focus-visible:ring-2 focus-visible:ring-key'
+              : `absolute inset-0 grid place-items-center rounded-artwork-sm opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 group-data-unavailable/row:hidden ${
               variant === 'playlist' ? 'bg-lockup-hover text-white' : 'text-primary'
             }`}
             aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
             onClick={onPlay}
             disabled={!!unavailable}
           >
-            {playing ? <PauseIcon size={variant === 'playlist' ? 18 : 16} /> : <PlayIcon size={variant === 'playlist' ? 18 : 16} />}
+            {!config.ios && (playing ? <PauseIcon size={variant === 'playlist' ? 18 : 16} /> : <PlayIcon size={variant === 'playlist' ? 18 : 16} />)}
           </button>
         </div>
         <div
           className={`flex min-w-0 flex-col ${dimmed} group-data-[unavailable=matching]/row:animate-matching motion-reduce:group-data-[unavailable=matching]/row:animate-none`}
         >
           <div className="flex min-w-0 items-center">
-            <span className="truncate type-body text-primary">{track.title}</span>
+            <span className={config.ios ? 'line-clamp-2 type-body text-primary leading-4! [overflow-wrap:anywhere]' : 'truncate type-body text-primary'}>{track.title}</span>
             {track.explicit && <ExplicitBadge />}
           </div>
           {(variant === 'album' || variant === 'playlist') && track.artists.length > 0 && (
@@ -206,7 +208,8 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
           <TrackMenu
             track={track}
             source={source}
-            className="absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid pointer-coarse:grid"
+            className={config.ios ? 'absolute end-0 grid size-11 place-items-center rounded-full text-key active:bg-quinary'
+              : 'absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid pointer-coarse:grid'}
           />
         )}
       </div>
@@ -261,7 +264,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
   }, [last?.index, tracks.length, virtual, onNearEnd]);
 
   return (
-    <div className="mx-(--body-gutter) type-callout text-secondary" data-variant={variant} role="table" aria-label="Songs">
+    <div className="mx-(--body-gutter) type-callout text-secondary" data-variant={variant} role={config.ios ? 'group' : 'table'} aria-label="Songs">
       {variant === 'playlist' && <Header />}
       <div ref={container}>
         {virtual ? (

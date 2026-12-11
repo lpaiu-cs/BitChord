@@ -13,16 +13,34 @@ class FakeElement extends EventTarget {
 
 let app: { hold: ReturnType<typeof vi.fn>; release: ReturnType<typeof vi.fn> };
 let holdAcrossGaps: typeof import('./iosApp').holdAcrossGaps;
+let playbackDuration: typeof import('./iosApp').playbackDuration;
 
 beforeEach(async () => {
   app = { hold: vi.fn(), release: vi.fn() };
   vi.stubGlobal('window', { bitchordIOS: app });
   vi.resetModules();
-  ({ holdAcrossGaps } = await import('./iosApp'));
+  ({ holdAcrossGaps, playbackDuration } = await import('./iosApp'));
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe('playbackDuration', () => {
+  it('keeps a 4:12 AAC track seekable on its real timeline even when WebKit reports 8:26', () => {
+    expect(playbackDuration(506, 252)).toBe(252);
+    expect(playbackDuration(506, 252) * 0.25).toBe(63);
+    expect(playbackDuration(251.8, 252)).toBe(251.8);
+    expect(playbackDuration(Infinity, 252)).toBe(252);
+    expect(playbackDuration(252, 0)).toBe(252);
+    expect(playbackDuration(NaN, 0)).toBe(0);
+  });
+
+  it('still follows the media element on other platforms', async () => {
+    vi.stubGlobal('window', {});
+    vi.resetModules();
+    expect((await import('./iosApp')).playbackDuration(506, 252)).toBe(506);
+  });
 });
 
 const watch = (element: FakeElement, inFront = () => true, knownSec = () => 0) =>

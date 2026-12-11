@@ -1,15 +1,17 @@
 import { ChevronLeft } from 'lucide-react';
 import { useNavigate } from 'react-router';
+import { config } from '@/config';
 
 const base =
-  'inline-grid size-9 flex-none place-items-center rounded-full transition-[background-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-key';
+  'inline-grid flex-none place-items-center rounded-full transition-[background-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-key';
 
 const variants = {
+  bar: 'size-11 text-primary',
   // On the page: the same quiet grey circle as the artwork actions.
-  default: 'bg-quinary text-primary hover:bg-quaternary',
+  default: 'size-9 bg-quinary text-primary hover:bg-quaternary',
   // Over a photograph: a transparent frosted glass circle whose chevron picks up the artist colour.
   overlay:
-    'bg-white/10 [color:var(--artist-icon,#ffffff)] [backdrop-filter:blur(22px)_saturate(180%)] ring-1 ring-white/25 shadow-[0_4px_16px_#00000033,inset_0_1px_0_rgba(255,255,255,0.28)] hover:bg-white/20',
+    'size-9 bg-white/10 [color:var(--artist-icon,#ffffff)] [backdrop-filter:blur(22px)_saturate(180%)] ring-1 ring-white/25 shadow-[0_4px_16px_#00000033,inset_0_1px_0_rgba(255,255,255,0.28)] hover:bg-white/20',
 };
 
 /**
@@ -32,7 +34,7 @@ export function BackButton({
   return (
     <button
       type="button"
-      className={`${base} ${variants[variant]} ${className}`}
+      className={`${base} ${variants[variant]} ${config.ios && variant !== 'bar' ? 'max-sm:hidden' : ''} ${className}`}
       aria-label={label}
       title={label}
       onClick={() => {

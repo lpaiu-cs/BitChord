@@ -192,8 +192,17 @@ export async function playerRequest(
   });
 }
 
-/** Why a playability status is a verdict on the track rather than on the client, or null if it isn't. */
-const AGE_GATE = /confirm your age|age-restricted|inappropriate for some users|sign in to confirm/;
+/** YouTube needs the listener to act. Stop this attempt, but let them retry after verification. */
+export class VerificationRequiredError extends Error {
+  override readonly name = 'VerificationRequiredError';
+
+  constructor() {
+    super('YouTube needs verification. Sign in and complete the check, then try again.');
+  }
+}
+
+const AGE_GATE = /(?:confirm|verify) your age|age[- ]restricted|inappropriate for some users/i;
+const VERIFY = /not a bot|sign in to confirm|verify it[’']s you/i;
 
 function permanentReason(status: string | undefined, reason: string | undefined, signedIn: boolean): string | null {
   const text = (reason ?? '').toLowerCase();
@@ -268,7 +277,8 @@ export async function resolvePlayer(
         const resolved = await taken.answer;
         trackLog.d(`${resolved.client} answered ahead of time`, videoId);
         return { ...resolved, prefetched: true };
-      } catch {
+      } catch (error) {
+        if (error instanceof VerificationRequiredError) throw error;
         // Asked again below, as if it never had been.
       }
     }
@@ -294,14 +304,21 @@ export async function resolvePlayer(
         return { videoId, client, info, yt, signed };
       }
       const reason = info.playability_status?.reason ?? (status === 'OK' ? 'no audio stream in the response' : status ?? 'no status');
+      // "Sign in to confirm your age" is a track restriction. Other checks
+      // must not blacklist the song or its only iOS client, or cycle identities.
+      if (!AGE_GATE.test(reason) && VERIFY.test(reason)) {
+        trackLog.w(`${client}: ${reason}`, videoId);
+        throw new VerificationRequiredError();
+      }
       lastReason = reason;
       const verdict = permanentReason(status, reason, signed);
       if (verdict) {
         permanent = verdict;
-        ageGated ||= AGE_GATE.test(reason.toLowerCase());
+        ageGated ||= AGE_GATE.test(reason);
       }
       excludeClient(videoId, client, `${status}: ${reason} (${ms}ms)`, signed);
     } catch (error) {
+      if (error instanceof VerificationRequiredError) throw error;
       lastReason = String(error);
       // A request that never got an answer says nothing about the client. On
       // iOS it's the only one, and benching it would fail the track for ten minutes.

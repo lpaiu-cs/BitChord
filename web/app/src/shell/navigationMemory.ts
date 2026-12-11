@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { NavigationType, useLocation, useNavigationType } from 'react-router';
+import { config } from '@/config';
 
 export interface RouteLocationLike {
   pathname: string;
@@ -165,7 +166,10 @@ export function useRouteMemoryAndScroll(
       });
     };
 
-    if (Math.abs(el.scrollTop - target) <= SCROLL_EPSILON_PX) {
+    // WKWebView can report the requested offset here, then reset it to zero
+    // as the new page paints. Verify it again after that first frame.
+    let waitingForPaint = config.ios;
+    if (!waitingForPaint && Math.abs(el.scrollTop - target) <= SCROLL_EPSILON_PX) {
       finish();
       return () => {
         cancelled = true;
@@ -173,7 +177,7 @@ export function useRouteMemoryAndScroll(
     }
 
     const tryApply = () => {
-      if (cancelled) return;
+      if (cancelled || waitingForPaint) return;
       el.scrollTop = target;
       if (Math.abs(el.scrollTop - target) <= SCROLL_EPSILON_PX) finish();
     };
@@ -182,7 +186,13 @@ export function useRouteMemoryAndScroll(
     el.addEventListener('touchstart', finish, { passive: true, once: true });
     el.addEventListener('pointerdown', finish, { passive: true, once: true });
 
-    rafId = requestAnimationFrame(tryApply);
+    rafId = requestAnimationFrame(() => {
+      if (cancelled) return;
+      if (waitingForPaint) {
+        waitingForPaint = false;
+        rafId = requestAnimationFrame(tryApply);
+      } else tryApply();
+    });
     if (contentRef.current && typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(tryApply);
       observer.observe(contentRef.current);

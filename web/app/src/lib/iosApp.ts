@@ -12,6 +12,14 @@ const HOLD_SEC = 25;
 /** Asks for the hold this long before a track ends, so it's in place when the gap starts. */
 const AHEAD_SEC = 12;
 
+/** AVFoundation can report roughly twice the duration of a YouTube AAC file.
+ * Use the same end for the timeline, seeking, Media Session and gap handling. */
+export function playbackDuration(mediaSec: number | undefined, knownSec: number): number {
+  const media = mediaSec && Number.isFinite(mediaSec) && mediaSec > 0 ? mediaSec : 0;
+  if (!Number.isFinite(knownSec) || knownSec <= 0) return media;
+  return app && media ? Math.min(media, knownSec) : media || knownSec;
+}
+
 /**
  * Keeps the iOS app running across the gap between two songs. iOS suspends an
  * app in the background once its audio stops, and the page that would load
@@ -33,10 +41,9 @@ export function holdAcrossGaps(audio: HTMLMediaElement, { inFront, knownSec }: {
   for (const event of ['ended', 'stalled', 'waiting', 'error', 'emptied', 'loadstart'] as const) audio.addEventListener(event, hold);
   let heldAhead = false;
   audio.addEventListener('timeupdate', () => {
-    const own = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : Infinity;
-    const known = knownSec();
-    const left = Math.min(own, known > 0 ? known : Infinity) - audio.currentTime;
-    if (!Number.isFinite(left)) return;
+    const duration = playbackDuration(audio.duration, knownSec());
+    if (!duration) return;
+    const left = duration - audio.currentTime;
     // A seek back from the last seconds: the next approach asks again.
     if (left > AHEAD_SEC) heldAhead = false;
     else if (!heldAhead && left > 0 && !audio.paused) {

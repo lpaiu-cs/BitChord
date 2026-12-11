@@ -4,7 +4,7 @@ import { config } from '@/config';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
-import { holdAcrossGaps } from '@/lib/iosApp';
+import { holdAcrossGaps, playbackDuration } from '@/lib/iosApp';
 import { queryClient } from '@/lib/queryClient';
 import { extendStation } from '@/playback/queue/builder';
 import {
@@ -886,7 +886,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       return;
     }
     cancelCrossfade();
-    audio.currentTime = Math.max(0, Math.min(seconds, audio.duration || seconds));
+    const duration = playbackDuration(audio.duration, nowPlaying?.durationSec ?? 0);
+    audio.currentTime = Math.max(0, Math.min(seconds, duration || seconds));
     updatePositionState();
     intent();
   },
@@ -1072,7 +1073,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     const message = error instanceof Error ? error.message : String(error);
     usePlayer.setState({ status: 'error', error: message });
     // A track the player reached on its own that can't play is skipped, as on the phone.
-    if (auto && planNext(true)) {
+    if (auto && !(error instanceof Error && error.name === 'VerificationRequiredError') && planNext(true)) {
       trackLog.w(`skipping: ${message}`, entry.track.videoId);
       setTimeout(() => {
         if (token === loadToken) void advance(true);
@@ -1670,6 +1671,7 @@ function applyTrack(track: LoadedTrack, from?: Track, aliasVideoIds?: string[]) 
   const deck = decks?.[active];
   if (deck) deck.holds = { videoId: nowPlaying.videoId, durationSec: nowPlaying.durationSec };
   updateMediaSession(nowPlaying);
+  if (config.ios) updatePositionState();
   followVideo();
 }
 
@@ -1799,13 +1801,16 @@ function updateMediaSession(track: NowPlaying | null) {
 }
 
 function updatePositionState() {
-  const audio = getAudio();
-  if (!audio || !('mediaSession' in navigator) || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+  const deck = decks?.[active];
+  if (!deck || !('mediaSession' in navigator)) return;
+  const audio = deck.audio;
+  const duration = playbackDuration(audio.duration, deck.engine.isLoading ? 0 : deck.holds?.durationSec ?? 0);
+  if (!duration) return;
   try {
     navigator.mediaSession.setPositionState({
-      duration: audio.duration,
+      duration,
       playbackRate: audio.playbackRate,
-      position: Math.min(audio.currentTime, audio.duration),
+      position: Math.min(audio.currentTime, duration),
     });
   } catch {
     // Position past duration during a seek; the next event corrects it.
