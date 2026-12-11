@@ -3,6 +3,8 @@ import { PageHeader } from '@/components/PageHeader';
 import { Shelves, TrackShelf } from '@/components/music/ShelfView';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
+import { config } from '@/config';
+import { useDeviceHistory } from '@/data/music/deviceHistory';
 import type { Track } from '@/data/music/types';
 import { HomeSkeleton } from '@/skeletons/PageSkeletons';
 import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
@@ -25,9 +27,21 @@ function useRecentlyPlayed(): Track[] {
 
 /** YouTube Music's home feed, as Apple's Home: shelf after shelf, more as you scroll. */
 export default function HomePage() {
+  return config.ios ? <DeviceHome /> : <MusicHome />;
+}
+
+function DeviceHome() {
+  const { tracks } = useDeviceHistory();
+  return <HomeFeed recent={tracks.slice(0, RECENT_LIMIT)} />;
+}
+
+function MusicHome() {
+  return <HomeFeed recent={useRecentlyPlayed()} />;
+}
+
+function HomeFeed({ recent }: { recent: Track[] }) {
   const { missing } = useYouTubeReady();
   const home = useHome();
-  const recent = useRecentlyPlayed();
   const sentinel = useRef<HTMLDivElement>(null);
 
   // Loads the next shelves before the bottom comes into view; after a failed
@@ -53,25 +67,17 @@ export default function HomePage() {
       </>
     );
   }
-  // Only a failed first page replaces the feed; a later one is shown under it.
-  if (home.isError && !home.data) {
-    return (
-      <>
-        <PageHeader title="Home" />
-        <LoadError error={home.error} onRetry={() => void home.refetch()} />
-      </>
-    );
-  }
-  if (!home.data) return <HomeSkeleton />;
+  if (!home.data && !home.isError && !recent.length) return <HomeSkeleton />;
 
   // YouTube's feed can carry its own, older Recently Played; the history wins, as on the phone.
-  const shelves = home.data.pages
+  const shelves = (home.data?.pages ?? [])
     .flatMap((page) => page.data)
     .filter((shelf) => !(recent.length > 0 && shelf.title.trim().toLowerCase() === RECENT_TITLE.toLowerCase()));
   return (
     <>
       <PageHeader title="Home" />
       {recent.length > 0 && <TrackShelf title={RECENT_TITLE} to="/library/recent" tracks={recent} source={RECENT_SOURCE} />}
+      {home.isError && !home.data && <LoadError error={home.error} onRetry={() => void home.refetch()} />}
       <Shelves shelves={shelves} />
       <div ref={sentinel} />
       {home.isFetchingNextPage && <ShelfSkeleton kind="square" />}

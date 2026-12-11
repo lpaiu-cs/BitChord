@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { History } from 'lucide-react';
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router';
 import { searchAddons } from '@/addons/resolve';
@@ -9,13 +10,17 @@ import type { Track } from '@/data/music/types';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { Artwork } from '@/components/music/Artwork';
 import { CategoryTiles } from '@/components/music/CategoryTiles';
+import { SquareLockup } from '@/components/music/Lockups';
 import { hrefFor } from '@/components/music/links';
 import { playTrack, toTrack } from '@/components/music/play';
 import { SearchField } from '@/components/music/SearchField';
 import { Shelves } from '@/components/music/ShelfView';
 import { TrackMenu } from '@/components/music/TrackMenu';
-import { EmptyState, LoadError, NeedsExtension } from '@/components/music/States';
-import { useCategories, useSearch, useYouTubeReady } from '@/data/music/queries';
+import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
+import type { Paged } from '@/data/music/api';
+import { clearDeviceHistory, recordSearch, useDeviceHistory } from '@/data/music/deviceHistory';
+import { useCategories, useHome, useSearch, useYouTubeReady } from '@/data/music/queries';
+import { searchYouTubePlaylists, searchYouTubeVideos, uniqueById } from '@/data/music/youtube';
 import type { MusicItem, SearchResults, Shelf } from '@/data/music/types';
 import { isMusicItemCurrent, isTrackRowCurrent } from '@/components/music/nowPlayingMatch';
 import { PlayingIndicator } from '@/components/music/PlayingIndicator';
@@ -140,7 +145,9 @@ function Results({ query }: { query: string }) {
   const search = useSearch(query);
   if (search.isError) return <LoadError error={search.error} onRetry={() => void search.refetch()} />;
   if (!search.data) return <ResultsSkeleton />;
-  const results = search.data;
+  const results = config.ios
+    ? { ...search.data, top: [], songs: [], playlists: [], videos: [] }
+    : search.data;
   const shelves = shelvesFor(results);
   if (!results.top.length && !shelves.length) {
     return <EmptyState title="No Results" detail={`Try a new search for something other than “${query}”.`} />;
@@ -213,6 +220,70 @@ function AddonResults({ query }: { query: string }) {
 const scopeButton =
   'rounded-[7px] px-3 py-[3px] type-callout-emphasized text-secondary aria-pressed:bg-segmented-selected aria-pressed:text-primary aria-pressed:shadow-[0_1px_3px_rgb(0_0_0/0.12)]';
 
+function YouTubeLanding({ onSearch }: { onSearch: (text: string) => void }) {
+  const { searches } = useDeviceHistory();
+  const home = useHome();
+  return (
+    <>
+      {!!searches.length && (
+        <section className="mx-(--body-gutter) my-3" aria-label="Recent searches">
+          <div className="flex items-center justify-between">
+            <h2 className="type-title-2-emphasized">Recent searches</h2>
+            <button className="min-h-11 type-callout-emphasized text-key" onClick={() => clearDeviceHistory('searches')}>Clear</button>
+          </div>
+          {searches.map((text) => (
+            <button key={text} className="flex min-h-11 w-full items-center gap-3 border-b border-divider text-left type-body"
+              onClick={() => onSearch(text)}>
+              <History size={16} className="shrink-0 text-secondary" /><span className="truncate">{text}</span>
+            </button>
+          ))}
+        </section>
+      )}
+      {home.data ? <Shelves shelves={home.data.pages.flatMap((p) => p.data)} />
+        : home.isError ? <LoadError error={home.error} onRetry={() => void home.refetch()} /> : <ShelfSkeleton kind="square" />}
+    </>
+  );
+}
+
+const filters = { video: 'Songs', playlist: 'Playlists', catalog: 'Artists & Albums' };
+type SearchFilter = keyof typeof filters;
+
+function YouTubeResults({ query, filter }: { query: string; filter: 'video' | 'playlist' }) {
+  const { ready } = useYouTubeReady();
+  const search = useInfiniteQuery({
+    queryKey: ['music', 'youtube-search', filter, query],
+    enabled: ready,
+    initialPageParam: null as Paged<(Track | MusicItem)[]>['next'],
+    queryFn: async ({ pageParam }): Promise<Paged<(Track | MusicItem)[]>> => {
+      if (pageParam) return pageParam();
+      return filter === 'video' ? searchYouTubeVideos(query) : searchYouTubePlaylists(query);
+    },
+    getNextPageParam: (last) => last.next,
+    staleTime: 10 * 60_000,
+  });
+  if (search.isError && !search.data) return <LoadError error={search.error} onRetry={() => void search.refetch()} />;
+  if (!search.data) return <ShelfSkeleton kind={filter === 'video' ? 'tracks' : 'square'} />;
+  const items = uniqueById(search.data.pages.flatMap((page) => page.data));
+  return (
+    <section className="mt-3" aria-label={filters[filter]}>
+      {!items.length ? <EmptyState title="No results" detail={`Try another search for “${query}”.`} />
+        : filter === 'video' ? (
+          // One tap plays that upload, followed by its radio, not every version of the song.
+          <TrackList tracks={items.filter((item) => 'videoId' in item)} variant="playlist" />
+        ) : (
+          <ul className="mx-(--body-gutter) grid grid-cols-2 gap-4 md:grid-cols-4">
+            {items.filter((item) => 'id' in item).map((item) => <li key={item.id}><SquareLockup item={item} /></li>)}
+          </ul>
+        )}
+      {search.isFetchNextPageError ? <LoadMoreError onRetry={() => void search.fetchNextPage()} /> : search.hasNextPage && (
+        <button className="min-h-11 w-full text-key" disabled={search.isFetchingNextPage} onClick={() => void search.fetchNextPage()}>
+          {search.isFetchingNextPage ? 'Loading…' : 'Show more'}
+        </button>
+      )}
+    </section>
+  );
+}
+
 /** YouTube Music or your addons, under the field (the phone's search source chips). Desktop, with an addon on. */
 function ScopePicker({ scope, onChange }: { scope: 'music' | 'addons'; onChange: (scope: 'music' | 'addons') => void }) {
   const anyAddon = useAddons((s) => s.sources.some((x) => x.enabled));
@@ -236,10 +307,18 @@ function ScopePicker({ scope, onChange }: { scope: 'music' | 'addons'; onChange:
 export default function SearchPage() {
   const { missing } = useYouTubeReady();
   const [params, setParams] = useSearchParams();
-  const query = params.get('q') ?? '';
+  const query = params.get('q')?.trim() ?? '';
+  const type = params.get('type');
+  const filter: SearchFilter = type === 'playlist' || type === 'catalog' ? type : 'video';
   const scope = config.desktop && params.get('in') === 'addons' ? 'addons' : 'music';
   const setSearch = (q: string, nextScope = scope) =>
     setParams({ ...(q ? { q } : {}), ...(nextScope === 'addons' ? { in: 'addons' } : {}) });
+  const submit = (q: string) => {
+    if (config.ios) {
+      recordSearch(q);
+      setParams(q ? { q, type: filter } : {});
+    } else setSearch(q);
+  };
 
   return (
     <>
@@ -249,10 +328,22 @@ export default function SearchPage() {
         the suggestions inside it could only blur the bar itself and showed the page underneath unblurred.
       */}
       <div className="sticky top-0 z-[calc(var(--z-default)+5)] flex justify-center px-(--body-gutter) py-3 before:absolute before:inset-0 before:-z-1 before:bg-header-material before:[backdrop-filter:saturate(180%)_blur(20px)]">
-        <SearchField initial={query} onSearch={(q) => setSearch(q)} />
+        <SearchField initial={query} onSearch={submit} />
       </div>
-      <ScopePicker scope={scope} onChange={(next) => setSearch(query, next)} />
-      {scope === 'addons' ? (
+      {config.ios && query && (
+        <div className="mx-(--body-gutter) flex rounded-[9px] bg-segmented p-0.5" role="group" aria-label="Search in">
+          {(Object.keys(filters) as SearchFilter[]).map((key) => (
+            <button key={key} className={`${scopeButton} min-h-10 grow`} aria-pressed={filter === key}
+              onClick={() => setParams({ q: query, type: key }, { replace: true })}>
+              {filters[key]}
+            </button>
+          ))}
+        </div>
+      )}
+      {config.desktop && <ScopePicker scope={scope} onChange={(next) => setSearch(query, next)} />}
+      {config.ios && !query ? <YouTubeLanding onSearch={submit} /> : config.ios && filter !== 'catalog' ? (
+        <YouTubeResults query={query} filter={filter} />
+      ) : scope === 'addons' ? (
         query ? (
           <AddonResults query={query} />
         ) : (

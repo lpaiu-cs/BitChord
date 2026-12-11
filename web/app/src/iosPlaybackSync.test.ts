@@ -6,14 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const restoreQueue = vi.fn();
 const restoreLastPlayback = vi.fn((_: { track: unknown; positionSec: number }) => true);
+const recordPlay = vi.fn();
+const subscribe = vi.fn((_listener: (state: unknown, prev: unknown) => void) => () => {});
 
 vi.mock('@/config', () => ({ config: { ios: true } }));
+vi.mock('@/data/music/deviceHistory', () => ({ recordPlay }));
 vi.mock('@/state/player', () => ({
   getCanonicalOrder: () => null,
   getShownPlayhead: () => null,
   restoreLastPlayback: (args: { track: unknown; positionSec: number }) => restoreLastPlayback(args),
   restoreQueue: (...args: unknown[]) => restoreQueue(...args),
-  usePlayer: { getState: () => ({ queue: [], index: -1, status: 'idle' }), subscribe: () => () => {} },
+  usePlayer: { getState: () => ({ queue: [], index: -1, status: 'idle' }), subscribe },
 }));
 
 const { useIosPlaybackSync } = await import('./iosPlaybackSync');
@@ -40,6 +43,8 @@ beforeEach(() => {
   localStorage.clear();
   restoreQueue.mockClear();
   restoreLastPlayback.mockClear();
+  recordPlay.mockClear();
+  subscribe.mockClear();
   localStorage.setItem(OLD, JSON.stringify({ queue, index: 5, positionSec: 42 }));
 });
 
@@ -47,6 +52,21 @@ afterEach(() => {
   act(() => root?.unmount());
   root = null;
   vi.restoreAllMocks();
+});
+
+it('records only a playing entry and does not count a resume or a prefetched queue update again', () => {
+  mount();
+  const listener = subscribe.mock.calls[0]![0];
+  const state = { queue, index: 5, nowPlaying: queue[5]!.track, status: 'paused' };
+  listener(state, state);
+  listener({ ...state, status: 'loading' }, state);
+  expect(recordPlay).not.toHaveBeenCalled();
+  const playing = { ...state, status: 'playing' };
+  listener(playing, state);
+  listener({ ...playing, queue: [...queue] }, playing);
+  listener(playing, state);
+  expect(recordPlay).toHaveBeenCalledTimes(1);
+  expect(recordPlay).toHaveBeenCalledWith(expect.objectContaining({ videoId: queue[5]!.track.videoId }));
 });
 
 describe('useIosPlaybackSync: the first build’s record', () => {

@@ -125,6 +125,33 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(answer?.hasPrefix("200 https://music.youtube.com/") == true, answer ?? "no answer")
     }
 
+    func testYouTubeDiscovery() async throws {
+        controller.webView.load(URLRequest(url: URL(string: "bitchord://app/search")!))
+        try await waitFor("location.pathname === '/search' && !!document.querySelector('input[type=search]')", timeout: 30)
+        _ = try await evaluate("""
+            const input = document.querySelector('input[type=search]');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '아이유 밤편지');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+            """)
+        try await waitFor("!!document.querySelector('[role=option]')", timeout: 20)
+        let suggestions = try await evaluate("return document.querySelector('[role=listbox]').innerText") as? String
+        XCTAssertTrue(suggestions?.contains("아이유") == true, suggestions ?? "No completions")
+        _ = try await evaluate("document.querySelector('form[role=search]').requestSubmit(); return true")
+        let rows = "document.querySelectorAll('main [data-variant=playlist] [aria-haspopup=menu]')"
+        try await waitFor("\(rows).length > 1", timeout: 40)
+        _ = try await evaluate("\(rows)[0].click(); return true")
+        let related = "Array.from(document.querySelectorAll('[role=menuitem]')).find(b => b.innerText.includes('Related songs'))"
+        try await waitFor("!!\(related)", timeout: 10)
+        _ = try await evaluate("\(related).click(); return true")
+        try await waitFor("location.pathname === '/browse/related' && \(rows).length > 1", timeout: 40)
+        controller.webView.load(URLRequest(url: URL(string: "bitchord://app/search")!))
+        try await waitFor("location.pathname === '/search' && !!document.querySelector('main a[href^=\"/playlist/\"]')", timeout: 40)
+        try await waitFor("document.body.innerText.includes('아이유 밤편지')", timeout: 10)
+        _ = try await evaluate("document.querySelector('main a[href^=\"/playlist/\"]').click(); return true")
+        try await waitFor("location.pathname.startsWith('/playlist/') && \(rows).length > 1", timeout: 40)
+    }
+
     func testATrackPlays() async throws {
         // The Debug page's test set: its first button plays a track through the whole engine.
         controller.webView.load(URLRequest(url: URL(string: "bitchord://app/debug")!))

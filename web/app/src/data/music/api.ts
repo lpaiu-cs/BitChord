@@ -1,6 +1,9 @@
 import type { YTMusic, YTNodes } from 'youtubei.js/web';
+import { config } from '@/config';
+import { searchYouTubeVideos, youtubeHome, youtubePlaylist, youtubeRadio, youtubeShelves } from './youtube';
+import { youtubeSuggestions } from './youtubeMappers';
 import type { Candidate } from '@/playback/queue/builder';
-import { getInnertube, getMusicClient, getSignedInnertube } from '@/playback/youtube/innertube';
+import { getDiscoveryClient, getInnertube, getMusicClient, getSignedInnertube } from '@/playback/youtube/innertube';
 import { isExactArtistMatch, normalizedArtistName } from '@/lib/artistCredits';
 import { best, queries, type MatchTarget } from '@/data/match/trackMatcher';
 import { LIBRARY_SECTIONS, LIKED_MUSIC_PLAYLIST, type LibrarySection } from './library';
@@ -62,12 +65,14 @@ function homePage(feed: YTMusic.HomeFeed): Paged<Shelf[]> {
 }
 
 export async function fetchHome(): Promise<Paged<Shelf[]>> {
+  if (config.ios) return { data: await youtubeHome(), next: null };
   const yt = await getMusicClient();
   return homePage(await yt.music.getHomeFeed());
 }
 
 /** The New page: YouTube Music's Explore, minus its podcast and mood carousels (mappers drop those). */
 export async function fetchExplore(): Promise<Shelf[]> {
+  if (config.ios) return youtubeShelves([['New K-Pop', 'k-pop new releases playlist'], ['New Music', 'new music friday playlist']]);
   const yt = await getMusicClient();
   return mapShelves((await yt.music.getExplore()).sections);
 }
@@ -79,13 +84,19 @@ export async function fetchCategories(): Promise<CategoryGroup[]> {
   return mapCategories(response.data);
 }
 
-export async function fetchSearch(query: string): Promise<SearchResults> {
+/** Catalogue metadata (Albums & Artists on iOS) and the original web search. */
+export async function fetchCatalogSearch(query: string): Promise<SearchResults> {
   const yt = await getMusicClient();
   return mapSearch(await yt.music.search(query));
 }
 
-/** YouTube Music's Songs shelf for [query]: what an import or a match is chosen from. */
+/** Candidates for an import. A WEB video is never evidence of an audio-only cut. */
 export async function searchSongs(query: string): Promise<Track[]> {
+  if (config.ios) return (await searchYouTubeVideos(query)).data;
+  return searchCatalogSongs(query);
+}
+
+export async function searchCatalogSongs(query: string): Promise<Track[]> {
   const yt = await getMusicClient();
   const search = await yt.music.search(query, { type: 'song' });
   const shelf = search.songs ?? search.contents?.find((c) => c.type === 'MusicShelf');
@@ -108,7 +119,8 @@ export async function fetchWatchNext(videoId: string, signedIn: boolean): Promis
 }
 
 export async function fetchSuggestions(input: string): Promise<Suggestions> {
-  const yt = await getInnertube();
+  const yt = config.ios ? await getDiscoveryClient('public') : await getInnertube();
+  if (config.ios) return youtubeSuggestions(input, await yt.getSearchSuggestions(input));
   return mapSuggestions(await yt.music.getSearchSuggestions(input));
 }
 
@@ -149,6 +161,9 @@ function playlistTracks(page: YTMusic.Playlist): Paged<Track[]> {
 
 /** The header and first page of tracks; `more` fetches the rest page by page. */
 export async function fetchPlaylist(id: string): Promise<{ page: PlaylistPage; more: Paged<Track[]>['next'] }> {
+  // WEB search gives bare ids. Music library lists use VL… and carry editing
+  // and save actions. Its curated RD… lists can also open on ordinary YouTube.
+  if (config.ios && /^(?:(?:VL)?RD|PL|OLAK5uy)/.test(id)) return youtubePlaylist(id);
   const yt = await getMusicClient();
   const playlist = await yt.music.getPlaylist(id);
   return { page: mapPlaylist(id, playlist), more: playlistTracks(playlist).next };
@@ -156,6 +171,10 @@ export async function fetchPlaylist(id: string): Promise<{ page: PlaylistPage; m
 
 /** See All, moods and genres: whatever the browse id renders as. */
 export async function fetchBrowse({ browseId, params }: BrowseLink): Promise<BrowsePage> {
+  if (config.ios && browseId === 'related' && params) {
+    const { candidates } = await fetchRadio(params);
+    return { ...emptyPage('Related songs'), tracks: candidates.map((c) => c.track) };
+  }
   const yt = await getMusicClient();
   const { YTNodes } = await import('youtubei.js/web');
   const response = await yt.actions.execute('/browse', {
@@ -363,6 +382,7 @@ export interface Radio {
  * catalogue cuts. The seed's own row says which of the two it is.
  */
 export async function fetchRadio(videoId: string): Promise<Radio> {
+  if (config.ios) return youtubeRadio(videoId);
   const yt = await getMusicClient();
   const panel = await yt.music.getUpNext(videoId, true);
   const rows = panel.contents as unknown as Raw[];
@@ -443,7 +463,7 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
 
   // 2. Search fallback: ask YouTube Music for songs matching this recording.
   // The video's own metadata is the query; every candidate is audio-only
-  // (searchSongs filters to type 'song').
+  // (searchCatalogSongs filters to type 'song').
   try {
     // Recover the video's metadata from its watch-queue entry (automix off,
     // which still names the title and artists).
@@ -472,7 +492,7 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
     };
     const queriesList = queries(target);
     for (const q of queriesList) {
-      const candidates = await searchSongs(q);
+      const candidates = await searchCatalogSongs(q);
       const candObjs = candidates.map((t) => ({
         title: t.title,
         artist: t.artists.map((a) => a.name).join(', '),
@@ -500,7 +520,7 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
  */
 export async function findArtistPageId(name: string): Promise<string | null> {
   if (!normalizedArtistName(name)) return null;
-  const results = await fetchSearch(name);
+  const results = await fetchCatalogSearch(name);
   return [...results.top, ...results.artists].find((item) => item.kind === 'artist' && isExactArtistMatch(item.title, name))?.id ?? null;
 }
 

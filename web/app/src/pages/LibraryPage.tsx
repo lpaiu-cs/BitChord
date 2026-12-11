@@ -4,10 +4,13 @@ import { PageHeader } from '@/components/PageHeader';
 import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lockups';
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
+import { config } from '@/config';
+import { useDeviceHistory } from '@/data/music/deviceHistory';
 import { isLibrarySection, LIBRARY_SECTIONS } from '@/data/music/library';
 import { useLibrary, useSignedIn, useYouTubeReady } from '@/data/music/queries';
 import { useYtAuth } from '@/extension/useYtAuth';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
+import RecentPage from './RecentPage';
 import { seeAllGrid, seeAllTracks } from './pageStyles';
 
 /** Asks for the next page when [target] scrolls into view. */
@@ -28,6 +31,34 @@ function useLoadMore(onVisible: (() => void) | null) {
 /** A library section (prompt §5.3): Recently Played, Artists, Albums, Songs, Made for You, All Playlists. */
 export default function LibraryPage() {
   const section = useParams().section ?? '';
+  if (config.ios && section === 'recent') return <RecentPage />;
+  if (config.ios && section === 'made-for-you') return <DeviceMixes />;
+  return <AccountLibrary section={section} />;
+}
+
+/** Only send the chosen seed to YouTube when opening a mix. */
+function DeviceMixes() {
+  const { tracks } = useDeviceHistory();
+  return (
+    <>
+      <PageHeader title="Made for You" />
+      {tracks.length ? (
+        <ul className="mx-(--body-gutter) mt-5 grid grid-cols-2 gap-4 md:grid-cols-4">
+          {tracks.slice(0, 20).map((track) => (
+            <li key={track.videoId}>
+              <SquareLockup item={{
+                kind: 'playlist', id: 'RD' + track.videoId, title: track.title, subtitle: 'YouTube Mix',
+                thumbnail: track.thumbnail, artists: [], wide: false, explicit: false, durationSec: null, album: null,
+              }} />
+            </li>
+          ))}
+        </ul>
+      ) : <EmptyState title="No mixes yet" detail="Play a song with device history on to find its mix here." />}
+    </>
+  );
+}
+
+function AccountLibrary({ section }: { section: string }) {
   const { missing } = useYouTubeReady();
   const auth = useYtAuth();
   const signedIn = useSignedIn();

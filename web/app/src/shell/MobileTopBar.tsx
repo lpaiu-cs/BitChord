@@ -1,4 +1,5 @@
-import { Menu } from 'lucide-react';
+import { Menu, Search } from 'lucide-react';
+import { config } from '@/config';
 import { useLocation } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { LogoMark } from '@/components/icons/LogoMark';
@@ -29,7 +30,18 @@ export function MobileTopBar() {
         <LogoMark size={20} className="transition-colors duration-200 [color:var(--artist-icon,var(--systemPrimary))]" />
         <span>BitChord</span>
       </PrefetchLink>
-      <span className="w-11" />
+      {config.ios ? (
+        <PrefetchLink to="/search" aria-label="Search" className="grid size-11 place-items-center rounded-full"
+          onClick={(e) => {
+            if (location.pathname !== '/search') return;
+            e.preventDefault();
+            const field = document.querySelector<HTMLInputElement>('main input[type="search"]');
+            field?.focus();
+            field?.select();
+          }}>
+          <Search size={21} />
+        </PrefetchLink>
+      ) : <span className="w-11" />}
     </header>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { config } from '@/config';
+import { recordPlay } from '@/data/music/deviceHistory';
 import type { QueueEntry } from '@/playback/queue/timeline';
 import { getCanonicalOrder, getShownPlayhead, restoreLastPlayback, restoreQueue, usePlayer } from '@/state/player';
 
@@ -122,7 +123,18 @@ export function useIosPlaybackSync(): void {
     finishMigration(restored);
 
     let queueTimer: ReturnType<typeof setTimeout> | undefined;
+    let heardEntry: string | undefined;
     const unsubscribe = usePlayer.subscribe((s, prev) => {
+      // Loading, prefetching and restoring a paused queue aren't plays.
+      const entry = s.queue[s.index];
+      const now = s.nowPlaying;
+      if (s.status === 'playing' && entry && now?.videoId === entry.track.videoId && entry.entryId !== heardEntry && now.title) {
+        heardEntry = entry.entryId;
+        recordPlay({
+          ...entry.track, title: now.title, thumbnail: now.artworkUrl, durationSec: now.durationSec || null,
+          artists: entry.track.artists.length || !now.artist ? entry.track.artists : [{ name: now.artist, id: null }],
+        });
+      }
       if (s.queue !== prev.queue || s.index !== prev.index) {
         clearTimeout(queueTimer);
         queueTimer = setTimeout(saveQueue, QUEUE_DELAY_MS);

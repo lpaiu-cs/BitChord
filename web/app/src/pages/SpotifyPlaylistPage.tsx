@@ -6,6 +6,7 @@ import { DetailHeader, detailButton } from '@/components/music/DetailHeader';
 import { playList, shuffleList } from '@/components/music/play';
 import { EmptyState, LoadError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
+import { config } from '@/config';
 import { createPlaylist } from '@/data/music/api';
 import { useSignedIn } from '@/data/music/queries';
 import type { HeaderInfo } from '@/data/music/types';
@@ -39,10 +40,11 @@ export default function SpotifyPlaylistPage() {
   const playable = rows.rows.filter((t) => !t.unavailable);
   const missing = rows.rows.filter((t) => t.unavailable === 'missing');
   const total = Math.max(rows.total, info.data.total);
+  const provider = config.ios ? 'YouTube' : 'YouTube Music';
   const meta = [
     `${total} ${total === 1 ? 'song' : 'songs'}`,
-    rows.matching > 0 ? `finding on YouTube Music, ${rows.rows.length - rows.matching} of ${rows.rows.length}` : null,
-    rows.matching === 0 && missing.length > 0 ? `${missing.length} not on YouTube Music` : null,
+    rows.matching > 0 ? `finding on ${provider}, ${rows.rows.length - rows.matching} of ${rows.rows.length}` : null,
+    rows.matching === 0 && missing.length > 0 ? `${missing.length} unmatched on ${provider}` : null,
   ]
     .filter(Boolean)
     .join(' • ');
@@ -70,7 +72,7 @@ export default function SpotifyPlaylistPage() {
       />
       <TrackList tracks={rows.rows} variant="playlist" source={context.source} />
       <footer className={detailFooter}>
-        <p>From Spotify. Songs are matched to YouTube Music by title, artist and length.</p>
+        <p>From Spotify. Songs are matched to {provider} by title, artist and length.</p>
       </footer>
     </>
   );
