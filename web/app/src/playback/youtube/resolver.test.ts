@@ -1,10 +1,14 @@
 // @vitest-environment happy-dom
 import type { Innertube } from 'youtubei.js/web';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { fetchTrackAudio } from '../automix/fetchAudio';
+import { getInnertube, getSignedInnertube } from './innertube';
 import { clientsFor, onSessionChanged, resolveAhead, resolvePlayer, unplayableReason } from './resolver';
 
 vi.mock('@/config', () => ({ config: { ios: true } }));
 vi.mock('./botguard', () => ({ botguard: {} }));
+vi.mock('@/extension/useYtAuth', () => ({ ytAuthSnapshot: () => ({ signedIn: true }) }));
+vi.mock('./innertube', () => ({ getInnertube: vi.fn(), getSignedInnertube: vi.fn() }));
 vi.mock('youtubei.js/web', () => ({
   Utils: { generateRandomString: () => 'test' },
   YT: { VideoInfo: class { constructor([response]: object[]) { Object.assign(this, response); } } },
@@ -39,6 +43,25 @@ it('stops on a confirmation request from an in-flight preload', async () => {
   resolveAhead(yt, id);
   await expect(resolvePlayer(yt, id)).rejects.toMatchObject({ name: 'VerificationRequiredError' });
   expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it('surfaces a completed preload check once without another request, then accepts a manual retry', async () => {
+  const { yt, execute } = request("Sign in to confirm you're not a bot");
+  resolveAhead(yt, id);
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  resolveAhead(yt, id);
+  await expect(resolvePlayer(yt, id)).rejects.toMatchObject({ name: 'VerificationRequiredError' });
+  expect(execute).toHaveBeenCalledOnce();
+  await expect(resolvePlayer(yt, id)).resolves.toMatchObject({ videoId: id });
+  expect(execute).toHaveBeenCalledTimes(2);
+});
+
+it('does not make an anonymous download request after a signed-in check', async () => {
+  const { yt, execute } = request("Sign in to confirm you're not a bot");
+  vi.mocked(getSignedInnertube).mockResolvedValueOnce(yt);
+  await expect(fetchTrackAudio(id, undefined, { premium: true })).rejects.toMatchObject({ name: 'VerificationRequiredError' });
+  expect(execute).toHaveBeenCalledOnce();
+  expect(getInnertube).not.toHaveBeenCalled();
 });
 
 it.each(['Sign in to confirm your age', 'This video is age-restricted'])('remembers the actual age gate "%s" for this identity', async (reason) => {

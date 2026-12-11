@@ -8,6 +8,7 @@ import type { Track } from '@/data/music/types';
 import { desktop } from '@/desktop';
 import { fetchTrackAudio } from '@/playback/automix/fetchAudio';
 import { premiumRouteActive } from '@/playback/youtube/premium';
+import { VerificationRequiredError } from '@/playback/youtube/resolver';
 import { trackLog } from '@/playback/trackLog';
 import { toast } from '@/state/toast';
 
@@ -229,7 +230,8 @@ export async function downloadTrack(track: Track): Promise<void> {
     trackLog.i(`download: saved ${(file.bytes.byteLength / 1048576).toFixed(1)} MB .${file.ext}`, id);
   } catch (error) {
     trackLog.e(`download failed: ${String(error)}`, id);
-    toast(error instanceof UnconfirmedSave ? `Couldn’t confirm “${track.title}” was saved. Check Files › BitChord.` : 'Couldn’t download this song');
+    if (error instanceof VerificationRequiredError) toast(error.message);
+    else toast(error instanceof UnconfirmedSave ? `Couldn’t confirm “${track.title}” was saved. Check Files › BitChord.` : 'Couldn’t download this song');
   } finally {
     setProgress(id, null);
   }

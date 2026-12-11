@@ -94,6 +94,8 @@ const LOOKUP_TIMEOUT_MS = 15_000;
 export interface LoadOptions {
   startSec?: number;
   autoplay?: boolean;
+  /** The listener explicitly retried the failed track. Never set by recovery or preloading. */
+  manualRetry?: boolean;
   /** The queue's metadata for a YouTube Music track: what its addon copy is looked for with. */
   meta?: TrackMeta | null;
   /** In a Listen Together party: Direct Source Stream stays off, as on the phone, so a sync never waits on an addon. */
@@ -158,6 +160,7 @@ export class YouTubeEngine {
   private yt: Innertube | null = null;
   private generation = 0;
   private loading = false;
+  private verificationFor: string | null = null;
   private current: { videoId: string; client: PlayerClientName; signed: boolean } | null = null;
   /** The response the playing track streams from, when it has direct URLs; the video picture comes from it too. */
   private direct: ResolvedPlayer | null = null;
@@ -240,7 +243,7 @@ export class YouTubeEngine {
    * asks when it starts, as before.
    */
   async prepare(videoId: string): Promise<void> {
-    if (!config.ios || isAddonKey(videoId) || premiumRouteActive()) return;
+    if (!config.ios || isAddonKey(videoId) || premiumRouteActive() || this.verificationFor === videoId) return;
     this.yt ??= await getInnertube();
     resolveAhead(this.yt, videoId);
   }
@@ -260,7 +263,7 @@ export class YouTubeEngine {
    */
   async load(
     videoId: string,
-    { startSec = 0, autoplay = true, meta = null, inParty = false, youtubeOnly = false, isVideo = false }: LoadOptions = {},
+    { startSec = 0, autoplay = true, manualRetry = false, meta = null, inParty = false, youtubeOnly = false, isVideo = false }: LoadOptions = {},
   ): Promise<LoadedTrack> {
     const generation = ++this.generation;
     this.loading = true;
@@ -305,8 +308,14 @@ export class YouTubeEngine {
       // YouTube Premium audio: only a signed-in session is offered itag 774
       // (~256 kbps Opus), so ask as the signed-in user first. If that route
       // can't play the track, the anonymous one still can.
-      let premiumRoute = premiumRouteActive();
-      if (premiumRoute) {
+      // After a check, only an explicit retry of this song may use the
+      // listener's current session. Do not fall back to a guest request.
+      const retrySigned = manualRetry && this.verificationFor === videoId && ytAuthSnapshot().signedIn;
+      let premiumRoute = !retrySigned && premiumRouteActive();
+      if (retrySigned) {
+        yt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
+        signed = true;
+      } else if (premiumRoute) {
         trackLog.i('YouTube Premium audio: asking signed in', videoId);
         yt = await timed('signed-in InnerTube session', videoId, getSignedInnertube);
         signed = true;
@@ -340,6 +349,7 @@ export class YouTubeEngine {
           continue;
         }
         this.checkCurrent(generation);
+        this.verificationFor = null;
         // Direct Source Stream off: whichever answered first plays. An addon
         // that already has the track beats YouTube to the first note.
         if (lookup && meta && !direct && !addonFailed && lookup.value) {
@@ -384,6 +394,7 @@ export class YouTubeEngine {
       }
       throw lastError instanceof Error ? lastError : new Error('No YouTube client could stream this track');
     } catch (error) {
+      if (generation === this.generation && error instanceof VerificationRequiredError) this.verificationFor = videoId;
       if (!(error instanceof SupersededError)) {
         trackLog.e(`load failed: ${describe(error)}`, videoId);
       }

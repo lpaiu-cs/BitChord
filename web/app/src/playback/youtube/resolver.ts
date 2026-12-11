@@ -235,9 +235,11 @@ export function resolveAhead(yt: Innertube, videoId: string): void {
   ahead = null;
   const answer = resolvePlayer(yt, videoId);
   const asked = { videoId, at: Date.now(), answer };
-  // A failed answer isn't kept: the next preparation asks again.
-  answer.catch(() => {
-    if (ahead === asked) ahead = null;
+  // Hand a completed check to the player once, just like an in-flight one.
+  // Repeated queue updates must not silently retry it. A manual retry after
+  // the player shows the check makes a fresh request.
+  answer.catch((error: unknown) => {
+    if (ahead === asked && !(error instanceof VerificationRequiredError)) ahead = null;
   });
   ahead = asked;
 }

@@ -2,7 +2,7 @@ import { config } from '@/config';
 import { botguard } from '@/playback/youtube/botguard';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { getInnertube, getSignedInnertube } from '@/playback/youtube/innertube';
-import { resolvePlayer, UnplayableError, usesWebPo } from '@/playback/youtube/resolver';
+import { resolvePlayer, UnplayableError, usesWebPo, VerificationRequiredError } from '@/playback/youtube/resolver';
 
 /**
  * A picture wider than this is a music video; a square one is YouTube's art
@@ -107,16 +107,15 @@ async function resolveAudioUrl(
 }
 
 /**
- * The player's own walk (YouTubeEngine.load): anonymously first, and when
- * YouTube calls that an age gate (which is also how its "sign in to confirm
- * you're not a bot" reads), again as the signed-in user. Without the second
- * step a song that plays fine could never be analysed.
+ * Match YouTubeEngine.load. A real age gate can use an existing signed-in
+ * session. A verification request always needs the listener's attention.
  */
 async function resolveAsPlayerWould(videoId: string, premium = false) {
   if (premium && ytAuthSnapshot().signedIn) {
     try {
       return await resolvePlayer(await getSignedInnertube(), videoId, new Set(), true);
-    } catch {
+    } catch (error) {
+      if (error instanceof VerificationRequiredError) throw error;
       // The anonymous route below still has the track.
     }
   }
