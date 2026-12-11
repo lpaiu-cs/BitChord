@@ -25,7 +25,11 @@ export interface FetchAudioOptions {
   onProgress?: (read: number, total: number) => void;
   /** Ask as the signed-in user first, for YouTube Premium's ~256 kbps Opus (downloads; analysis doesn't need it). */
   premium?: boolean;
+  /** Only set by an explicit download retry after a YouTube verification request. */
+  retryAfterVerification?: boolean;
 }
+
+type AudioSession = 'default' | 'premium' | 'signedRetry';
 
 /** googlevideo serves a direct URL in ranges; Android (vivi/InnerTubeX) asks for 512 KiB–1 MiB at a time. */
 const CHUNK_BYTES = 1024 * 1024;
@@ -40,9 +44,10 @@ const MAX_BYTES = 40 * 1024 * 1024;
 export async function fetchTrackAudio(
   videoId: string,
   signal?: AbortSignal,
-  { maxBytes = MAX_BYTES, onProgress, premium = false }: FetchAudioOptions = {},
+  { maxBytes = MAX_BYTES, onProgress, premium = false, retryAfterVerification = false }: FetchAudioOptions = {},
 ): Promise<TrackAudio> {
-  let source = await resolveAudioUrl(videoId, undefined, premium);
+  const session: AudioSession = retryAfterVerification && ytAuthSnapshot().signedIn ? 'signedRetry' : premium ? 'premium' : 'default';
+  let source = await resolveAudioUrl(videoId, undefined, session);
   const parts: Uint8Array[] = [];
   let at = 0;
   let refusals = 0;
@@ -55,7 +60,7 @@ export async function fetchTrackAudio(
       // googlevideo sometimes refuses a URL part-way through; a fresh one
       // (another player response) carries on from the same byte.
       refusals++;
-      source = await resolveAudioUrl(videoId, source.itag, premium);
+      source = await resolveAudioUrl(videoId, source.itag, session);
       continue;
     }
     if (!response.ok) throw new Error(`audio fetch HTTP ${response.status} at byte ${at}`);
@@ -80,10 +85,10 @@ const MAX_REFUSALS = 2;
 /** A deciphered direct URL for the track's best audio (or the same itag, when resuming). */
 async function resolveAudioUrl(
   videoId: string,
-  itag?: number,
-  premium = false,
+  itag: number | undefined,
+  session: AudioSession,
 ): Promise<{ url: URL; total: number; itag: number; musicVideo: boolean; mime: string }> {
-  const { info, client, yt } = await resolveAsPlayerWould(videoId, premium);
+  const { info, client, yt } = await resolveAsPlayerWould(videoId, session);
   const audio = (info.streaming_data?.adaptive_formats ?? []).filter(
     (f) => f.has_audio && !f.has_video && (f.url || f.signature_cipher || f.cipher) && !f.is_drc,
   );
@@ -110,8 +115,9 @@ async function resolveAudioUrl(
  * Match YouTubeEngine.load. A real age gate can use an existing signed-in
  * session. A verification request always needs the listener's attention.
  */
-async function resolveAsPlayerWould(videoId: string, premium = false) {
-  if (premium && ytAuthSnapshot().signedIn) {
+async function resolveAsPlayerWould(videoId: string, session: AudioSession) {
+  if (session === 'signedRetry') return resolvePlayer(await getSignedInnertube(), videoId, new Set(), true);
+  if (session === 'premium' && ytAuthSnapshot().signedIn) {
     try {
       return await resolvePlayer(await getSignedInnertube(), videoId, new Set(), true);
     } catch (error) {

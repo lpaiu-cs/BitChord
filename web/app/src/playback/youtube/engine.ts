@@ -349,7 +349,6 @@ export class YouTubeEngine {
           continue;
         }
         this.checkCurrent(generation);
-        this.verificationFor = null;
         // Direct Source Stream off: whichever answered first plays. An addon
         // that already has the track beats YouTube to the first note.
         if (lookup && meta && !direct && !addonFailed && lookup.value) {
@@ -359,6 +358,8 @@ export class YouTubeEngine {
         }
         try {
           const track = await this.startStream(player, resolved, startSec, autoplay, generation);
+          this.checkCurrent(generation);
+          this.verificationFor = null;
           trackLog.i(
             `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
             videoId,
