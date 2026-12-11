@@ -351,16 +351,13 @@ function publicChannel({ id, name, handle, avatarUrl, brand }: StoredChannel): Y
   return { id, name, handle, avatarUrl, brand };
 }
 
-// authUser is a position in the cookie jar. A new login can take the same
-// position. Use the login's email and the selected channel, or the account
-// switcher's data-sync identity when YouTube supplies no email. Neither
-// names, @handles nor session indices are safe as persistent storage keys.
-async function profileId(channel: StoredChannel, accounts: StoredAccount[]): Promise<string | null> {
-  const email = accounts.find((a) => a.authUser === channel.authUser)?.email?.trim().toLowerCase();
-  const sync = channel.dataSyncId?.split('||').map((part) => part.trim()).filter(Boolean).join('||');
-  const login = email && /^[^@\s]+@[^@\s]+$/.test(email) ? 'email:' + email : sync && 'sync:' + sync;
-  if (!login) return null;
-  const bytes = new TextEncoder().encode(JSON.stringify(['bitchord:profile', login, channel.pageId]));
+// The switcher's account||delegated identity is independent of the login
+// slot and editable email. Retain both parts for managed channels. Without
+// an account identifier, keep persistent records unavailable.
+async function profileId(channel: StoredChannel): Promise<string | null> {
+  const [account, delegated] = channel.dataSyncId?.split('||').map((part) => part.trim()) ?? [];
+  if (!account) return null;
+  const bytes = new TextEncoder().encode(JSON.stringify(['bitchord:profile', account, delegated || null, channel.pageId]));
   const hash = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(hash)].map((v) => v.toString(16).padStart(2, '0')).join('');
 }
@@ -380,7 +377,7 @@ export async function authState(refresh = false): Promise<YtAuthState> {
     signedIn: active !== null,
     problem: active ? null : problem,
     accounts: list.map((a) => ({ ...a, channels: a.channels.map(publicChannel) })),
-    active: active && { ...publicChannel(active), authUser: active.authUser, profileId: await profileId(active, list) },
+    active: active && { ...publicChannel(active), authUser: active.authUser, profileId: await profileId(active) },
   };
 }
 

@@ -105,7 +105,7 @@ export async function ensureYtAuth(): Promise<YtAuthState> {
 export type YtAuthStatus =
   | { state: 'checking' }
   | { state: 'unavailable' }
-  | { state: 'ready'; auth: YtAuthState; confirmedIdentity: string | null };
+  | { state: 'ready'; auth: YtAuthState; confirmedIdentity: string | null; signedSession: number | null };
 
 export function useYtAuth(): YtAuthStatus {
   const extension = useExtension();
@@ -129,7 +129,12 @@ export function useYtAuth(): YtAuthStatus {
 
   if (extension.state === 'checking' || (enabled && query.isPending)) return { state: 'checking' };
   if (!enabled) return { state: 'unavailable' };
-  return { state: 'ready', auth: query.data ?? SIGNED_OUT, confirmedIdentity: confirmedIdentity(query) };
+  const auth = query.data ?? SIGNED_OUT;
+  // A verified sign-in can read YouTube even when its account switcher
+  // omitted the stable identity needed for persistent device history.
+  const signedSession = query.isSuccess && query.fetchStatus === 'idle' && auth.signedIn && auth.active && !auth.problem
+    ? query.dataUpdatedAt : null;
+  return { state: 'ready', auth, confirmedIdentity: confirmedIdentity(query), signedSession };
 }
 
 /** Switches the channel requests act as. */

@@ -23,23 +23,29 @@ async function readProfile(index: string, email: string | null, dataSyncId?: str
   return state;
 }
 
-it('separates logins in the same slot and follows one login when its slot changes', async () => {
-  const first = await readProfile('0', 'first@example.org');
-  const second = await readProfile('0', 'second@example.org');
-  const moved = await readProfile('2', 'First@example.org');
-  const brand = await readProfile('0', 'first@example.org', undefined, '100012');
+it('separates accounts that reuse both the login slot and email, even after a channel or email change', async () => {
+  const first = await readProfile('0', 'first@example.org', '1111111111||');
+  const second = await readProfile('0', 'first@example.org', '2222222222||');
+  const moved = await readProfile('2', 'renamed@example.org', '1111111111');
+  const noEmail = await readProfile('0', null, '1111111111||');
+  const brand = await readProfile('0', 'first@example.org', '1111111111||', '100012');
+  const delegated = await readProfile('0', 'first@example.org', '1111111111||3333333333');
   expect(first.active?.id).toBe(second.active?.id);
   expect(first.active?.profileId).toMatch(/^[0-9a-f]{64}$/);
   expect(first.active?.profileId).not.toBe(second.active?.profileId);
   expect(moved.active?.profileId).toBe(first.active?.profileId);
+  expect(noEmail.active?.profileId).toBe(first.active?.profileId);
+  expect(delegated.active?.profileId).not.toBe(first.active?.profileId);
   expect(brand.active?.profileId).not.toBe(first.active?.profileId);
 });
 
-it('keeps data-sync identities private and declines persistence when neither identity is available', async () => {
+it('keeps data-sync identities private and never falls back to an email or a missing account', async () => {
   const first = await readProfile('0', null, '1234567890||');
   const second = await readProfile('0', null, '1122334455||');
   expect(first.active?.profileId).toMatch(/^[0-9a-f]{64}$/);
   expect(first.active?.profileId).not.toBe(second.active?.profileId);
   expect(JSON.stringify(first)).not.toContain('1234567890');
   expect((await readProfile('0', null)).active?.profileId).toBeNull();
+  expect((await readProfile('0', 'first@example.org')).active?.profileId).toBeNull();
+  expect((await readProfile('0', 'first@example.org', '||2222')).active?.profileId).toBeNull();
 });

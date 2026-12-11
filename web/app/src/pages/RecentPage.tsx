@@ -7,7 +7,7 @@ import type { Paged } from '@/data/music/api';
 import { clearDeviceHistory, useDeviceHistory } from '@/data/music/deviceHistory';
 import type { Track } from '@/data/music/types';
 import { youtubeHistory } from '@/data/music/youtube';
-import { useYtAuth } from '@/extension/useYtAuth';
+import { useRefreshYtAuth, useYtAuth } from '@/extension/useYtAuth';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
 
 const tab = 'min-h-10 flex-1 rounded-[8px] px-3 type-callout-emphasized text-secondary aria-pressed:bg-segmented-selected aria-pressed:text-primary';
@@ -15,7 +15,15 @@ const tab = 'min-h-10 flex-1 rounded-[8px] px-3 type-callout-emphasized text-sec
 function OnDevice() {
   const { tracks, enabled, ready } = useDeviceHistory();
   const [confirm, setConfirm] = useState(false);
-  if (!ready) return <EmptyState title="Waiting for your profile" detail="Your history will appear when your profile is confirmed." />;
+  const refresh = useRefreshYtAuth();
+  if (!ready) return (
+    <div className="text-center">
+      <EmptyState title="Device history unavailable" detail="BitChord needs to confirm your profile to keep your history separate." />
+      <button className="min-h-11 text-key" disabled={refresh.isPending} onClick={() => refresh.mutate()}>
+        {refresh.isPending ? 'Checking profile…' : 'Check profile again'}
+      </button>
+    </div>
+  );
   if (!tracks.length) {
     return <EmptyState title={enabled ? 'No songs played yet' : 'Device history is paused'}
       detail={enabled ? 'Play a song to find it here.' : 'Turn it on in Account & Integrations.'} />;
@@ -42,6 +50,7 @@ function YouTubeHistory({ channel }: { channel: string }) {
     queryFn: ({ pageParam }) => pageParam ? pageParam() : youtubeHistory(),
     getNextPageParam: (page) => page.next,
     staleTime: 60_000,
+    gcTime: 0,
   });
   if (history.isError && !history.data) return <LoadError error={history.error} onRetry={() => void history.refetch()} />;
   if (!history.data) return <PlainSkeleton />;
@@ -62,18 +71,22 @@ function YouTubeHistory({ channel }: { channel: string }) {
 
 export default function RecentPage() {
   const auth = useYtAuth();
-  const channel = auth.state === 'ready' && auth.auth.signedIn && auth.confirmedIdentity;
-  const [account, setAccount] = useState(false);
+  // A single confirmed session is sufficient for a live watch-history
+  // request. Its temporary key is never used to read or save local data.
+  const channel = auth.state === 'ready' && auth.signedSession !== null
+    ? auth.confirmedIdentity ?? 'session:' + auth.signedSession : null;
+  const [selected, setSelected] = useState<string | null>(null);
+  const account = channel !== null && channel === selected;
   return (
     <>
       <PageHeader title="Recently Played" />
       {channel && (
         <div role="group" aria-label="History source" className="mx-(--body-gutter) mt-4 flex rounded-[10px] bg-segmented p-0.5">
-          <button className={tab} aria-pressed={!account} onClick={() => setAccount(false)}>On device</button>
-          <button className={tab} aria-pressed={account} onClick={() => setAccount(true)}>YouTube</button>
+          <button className={tab} aria-pressed={!account} onClick={() => setSelected(null)}>On device</button>
+          <button className={tab} aria-pressed={account} onClick={() => setSelected(channel)}>YouTube</button>
         </div>
       )}
-      {channel && account ? <YouTubeHistory channel={channel} /> : <OnDevice />}
+      {auth.state === 'checking' ? <PlainSkeleton /> : account ? <YouTubeHistory channel={channel} /> : <OnDevice key={channel} />}
     </>
   );
 }
