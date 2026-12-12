@@ -1,8 +1,13 @@
 // @vitest-environment happy-dom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { useIosPlaybackSync } from '@/iosPlaybackSync';
 import type { Track } from '@/data/music/types';
 import { asEntry } from '@/playback/queue/timeline';
-import { usePlayer } from './player';
+import { getPlayhead, restoreLastPlayback, restoreQueue, usePlayer } from './player';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const radio = vi.hoisted(() => vi.fn());
 vi.mock('@/data/music/api', () => ({ fetchRadio: radio }));
@@ -20,6 +25,7 @@ const remaining = () => player().queue.slice(player().index + 1).map((e) => e.tr
 
 beforeEach(() => {
   radio.mockReset();
+  localStorage.clear();
   const queue = ['current', 'album1', 'album2'].map((id) => asEntry(song(id), 'context', album));
   usePlayer.setState({ queue, index: 0, shuffle: false, autoplay: false });
 });
@@ -53,4 +59,118 @@ it('ignores a late station response after a different entry with the same track 
   player().playTrack(song('current'), { title: 'Home', type: 'home' });
   await pending;
   expect(remaining()).toEqual(['album1', 'album2']);
+});
+
+function restoreSecondTrack(positionSec: number) {
+  const track = song('resume');
+  restoreLastPlayback({ track, positionSec, replace: true });
+  restoreQueue([asEntry(song('earlier'), 'context', album), asEntry(track, 'context', album)], 1, null);
+}
+
+it('restarts a restored paused song past ten seconds, then goes back on a second press', () => {
+  restoreSecondTrack(92);
+  player().previous();
+  expect(player().index).toBe(1);
+  expect(player().status).toBe('paused');
+  expect(getPlayhead()?.sec).toBe(0);
+  player().previous();
+  expect(player().index).toBe(0);
+});
+
+it('saves a paused seek and restart immediately without rewriting the queue or waiting for pagehide', () => {
+  restoreSecondTrack(1);
+  const root = createRoot(document.createElement('div'));
+  act(() => root.render(createElement(() => (useIosPlaybackSync(), null))));
+  const saved = () => JSON.parse(localStorage.getItem('bitchord:ios:place') ?? 'null');
+  const entryId = player().queue[1]!.entryId;
+  try {
+    player().seek(92);
+    expect(saved()).toEqual({ entryId, positionSec: 92 });
+    player().previous();
+    expect(saved()).toEqual({ entryId, positionSec: 0 });
+    expect(localStorage.getItem('bitchord:ios:queue')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+// Hold the response until the user's second action has reached the player.
+async function pendingNext(seed: string) {
+  usePlayer.setState({ queue: [asEntry(song(seed), 'context', album)], index: 0, autoplay: true, repeat: 'off' });
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  radio.mockImplementationOnce(async () => {
+    await pending;
+    return { candidates: ['one', 'two'].map((id) => ({ track: song(id), isVideo: false })), seedIsVideo: false };
+  });
+  player().next();
+  await vi.waitFor(() => expect(radio).toHaveBeenCalledWith(seed));
+  return async () => {
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+}
+
+it.each(['picked', 'last'])('keeps the new album on its first song (%s) after a late Next', async (id) => {
+  const respond = await pendingNext('last');
+  player().playTracks([song(id), song('second')], 0, album);
+  await respond();
+  expect(player().index).toBe(0);
+  expect(remaining()).toEqual(['second']);
+});
+
+it('respects a manual addition while waiting for more music on the same entry', async () => {
+  const respond = await pendingNext('manual');
+  player().addToQueue([song('added')]);
+  await respond();
+  expect(player().queue[player().index]?.track.videoId).toBe('added');
+  expect(remaining()).toEqual(['one', 'two']);
+});
+
+it('advances once when Next is pressed twice during the same refill', async () => {
+  const respond = await pendingNext('double');
+  player().next();
+  await respond();
+  expect(radio).toHaveBeenCalledTimes(1);
+  expect(player().queue[player().index]?.track.videoId).toBe('one');
+});
+
+it('still advances if the player reloads the same entry while waiting', async () => {
+  restoreSecondTrack(42);
+  usePlayer.setState({ autoplay: true, repeat: 'off' });
+  const entry = player().queue[1]!;
+  radio.mockResolvedValueOnce({ candidates: [{ track: song('next'), isVideo: false }], seedIsVideo: false });
+  player().next();
+  // Resume loads audio for this entry, just as a source swap starts a new load.
+  player().togglePlay();
+  expect(player().queue[player().index]?.entryId).toBe(entry.entryId);
+  await vi.waitFor(() => expect(player().queue[player().index]?.track.videoId).toBe('next'));
+});
+
+it('does not revive a pending Next after moving away and returning to the same entry', async () => {
+  const respond = await pendingNext('return');
+  const original = player().queue[0]!;
+  usePlayer.setState({ queue: [asEntry(song('other'), 'context', album), original], index: 1 });
+  player().jumpTo(0);
+  player().jumpTo(1);
+  await respond();
+  expect(player().queue[player().index]?.entryId).toBe(original.entryId);
+});
+
+it('gets the new selection its own recommendations when Next overlaps a previous refill', async () => {
+  const respond = await pendingNext('old');
+  radio.mockResolvedValueOnce({ candidates: [{ track: song('new-radio'), isVideo: false }], seedIsVideo: false });
+  player().playTracks([song('new')], 0, album);
+  player().next();
+  await respond();
+  await vi.waitFor(() => expect(player().queue[player().index]?.track.videoId).toBe('new-radio'));
+  expect(radio.mock.calls.map(([id]) => id)).toEqual(['old', 'new']);
+  expect(player().queue.map((e) => e.track.videoId)).toEqual(['new', 'new-radio']);
+});
+
+it('drops recommendations if repeat was enabled before the response arrived', async () => {
+  const respond = await pendingNext('repeat');
+  player().cycleRepeat();
+  await respond();
+  expect(remaining()).toEqual([]);
 });

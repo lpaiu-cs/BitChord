@@ -107,7 +107,7 @@ function savePlace(): void {
  * (desktopPlaybackSync.ts). Restored paused, and nothing loads until play.
  *
  * The queue is written whole when it changes; the place in the track every
- * few seconds while playing, at a pause, and when the app goes away.
+ * few seconds while playing, on pause, after a paused seek and on exit.
  */
 export function useIosPlaybackSync(): void {
   useEffect(() => {
@@ -139,7 +139,8 @@ export function useIosPlaybackSync(): void {
         clearTimeout(queueTimer);
         queueTimer = setTimeout(saveQueue, QUEUE_DELAY_MS);
       }
-      if (s.index !== prev.index || (s.status === 'paused' && prev.status !== 'paused')) savePlace();
+      const pausedChange = s.status === 'paused' && (prev.status !== 'paused' || s.deck !== prev.deck);
+      if (s.index !== prev.index || pausedChange) savePlace();
     });
     const placeTimer = setInterval(() => {
       if (usePlayer.getState().status === 'playing') savePlace();
