@@ -1,11 +1,11 @@
 import { RotateCcw } from 'lucide-react';
+import { useRef } from 'react';
 import { ForwardIcon, PlayPauseIcon } from '@/components/icons/Transport';
 import { Artwork } from '@/components/music/Artwork';
 import { PillLoader } from '@/components/PillLoader';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { preloadFullScreenPlayer } from './fullScreenLoader';
-import { usePhoneLayout } from './usePhoneLayout';
 import { useScrubber } from './useScrubber';
 
 const button = 'grid size-11 shrink-0 place-items-center rounded-full text-primary disabled:opacity-40';
@@ -30,9 +30,9 @@ export function MobilePlayerBar() {
   // drawer can't rise above it from inside the page's scaled layer.
   const drawerOpen = useUi((s) => s.drawerOpen);
   const setFullScreen = useUi((s) => s.setFullScreen);
-  const phone = usePhoneLayout();
   const { togglePlay, next } = usePlayer.getState();
-  const { bar } = useScrubber(!fullScreenClosed || !phone || drawerOpen);
+  const { bar } = useScrubber(!fullScreenClosed || drawerOpen);
+  const start = useRef<{ x: number; y: number; id: number } | null>(null);
 
   if (!nowPlaying || drawerOpen) return null;
   return (
@@ -41,14 +41,25 @@ export function MobilePlayerBar() {
       role="region"
       aria-label="Player"
     >
-      <div className="glass-pill relative flex h-(--player-pill-height) items-center gap-1 overflow-hidden rounded-[16px] ps-2 pe-1">
+      <div data-player-pill="mobile" className="glass-pill relative flex h-(--player-pill-height) items-center gap-1 overflow-hidden rounded-[16px] ps-2 pe-1">
         <button
-          className="flex h-full min-w-0 flex-1 items-center gap-3 text-start"
+          className="flex h-full min-w-0 flex-1 touch-none items-center gap-3 text-start"
           aria-label={`Open player: ${nowPlaying.title}, ${error ?? nowPlaying.artist}`}
-          onPointerDown={() => void preloadFullScreenPlayer()}
+          onPointerDown={(e) => {
+            void preloadFullScreenPlayer();
+            start.current = e.isPrimary && e.pointerType === 'touch' ? { x: e.clientX, y: e.clientY, id: e.pointerId } : null;
+          }}
+          onPointerCancel={() => { start.current = null; }}
+          onPointerUp={(e) => {
+            const from = start.current;
+            start.current = null;
+            if (from?.id !== e.pointerId) return;
+            const rise = from.y - e.clientY;
+            if (rise > 32 && rise > Math.abs(from.x - e.clientX) * 1.25) setFullScreen(true);
+          }}
           onClick={() => setFullScreen(true)}
         >
-          <span className="size-10 shrink-0">
+          <span data-pill-artwork className="size-10 shrink-0">
             <Artwork src={nowPlaying.artworkUrl} displayWidth={40} radius="var(--radius-artwork-small)" eager />
           </span>
           <span className="flex min-w-0 flex-col">

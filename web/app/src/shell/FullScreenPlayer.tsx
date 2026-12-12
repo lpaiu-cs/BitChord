@@ -23,6 +23,8 @@ import { useTrackMotion } from '@/data/apple/motionArt';
 import { highestArtwork, sizedArtwork } from '@/lib/artwork';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
+import { config } from '@/config';
+import { commitsSwipe, EDGE } from './EdgeNavigation';
 import { desktop } from '@/desktop';
 import { useHasVideo } from '@/state/video';
 import { useLyrics } from '@/lyrics/useLyrics';
@@ -226,7 +228,7 @@ function getPillClipPath(): string {
   const right = Math.max(0, window.innerWidth - r.right);
   const bottom = Math.max(0, window.innerHeight - r.bottom);
   const left = Math.max(0, r.left);
-  return `inset(${top}px ${right}px ${bottom}px ${left}px round ${Math.round(r.height / 2)}px)`;
+  return `inset(${top}px ${right}px ${bottom}px ${left}px round ${pill.dataset.playerPill === 'mobile' ? 16 : Math.round(r.height / 2)}px)`;
 }
 
 const OPEN_CLIP = 'inset(0px 0px 0px 0px round 0px)';
@@ -604,6 +606,7 @@ export function FullScreenPlayer() {
   }, []);
 
   const wake = () => {
+    if (config.ios && !video) return;
     setIdle(false);
     if (idleTimer.current) clearTimeout(idleTimer.current);
     idleTimer.current = setTimeout(() => setIdle(true), IDLE_MS);
@@ -613,7 +616,7 @@ export function FullScreenPlayer() {
     return () => {
       if (idleTimer.current) clearTimeout(idleTimer.current);
     };
-  }, []);
+  }, [video]);
 
   const openerRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -649,7 +652,11 @@ export function FullScreenPlayer() {
 
     const target = e.target as HTMLElement;
     const fromGrabber = Boolean(target.closest('[data-fs-grabber]'));
-    if (!fromGrabber && (e.clientY > 128 || target.closest('button, a, input, [role="slider"]'))) return;
+    const touch = config.ios && e.pointerType === 'touch';
+    if (!e.isPrimary || (touch && (e.clientX <= EDGE || e.clientX >= window.innerWidth - EDGE))) return;
+    if (!fromGrabber && ((!touch && e.clientY > 128) ||
+      target.closest('button, a, input, [role="slider"], [role="alert"], [data-queue-scroll], [data-fs-column][aria-label="Lyrics"]'))) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     pullCleanupRef.current?.();
     if (pullSettleRef.current) {
@@ -682,7 +689,8 @@ export function FullScreenPlayer() {
       const dy = ev.clientY - startY;
       const dx = Math.abs(ev.clientX - startX);
       if (!dragging) {
-        if (dy <= 6 || (!fromGrabber && dx > dy)) return;
+        if (Math.max(Math.abs(dy), dx) <= 6) return;
+        if (dy <= 0 || dx > dy) return cleanupListeners();
         dragging = true;
         root.style.transition = 'none';
         root.style.willChange = 'transform, border-radius';
@@ -693,9 +701,10 @@ export function FullScreenPlayer() {
       lastY = ev.clientY;
       lastTime = now;
 
+      if (reduced) return;
       const clamped = Math.max(0, dy);
       const progress = Math.min(1, clamped / 240);
-      const offset = clamped * 0.55;
+      const offset = clamped * (touch ? 0.85 : 0.55);
       const scale = 1 - progress * 0.035;
       const radius = progress * 24;
       root.style.transform = `translate3d(0px, ${offset.toFixed(1)}px, 0px) scale(${scale.toFixed(4)})`;
@@ -721,7 +730,8 @@ export function FullScreenPlayer() {
       const dy = ev.clientY - startY;
       const dx = Math.abs(ev.clientX - startX);
       if (dragging) {
-        if (dy >= 64 || (dy >= 28 && velocityY >= 0.35)) {
+        const speed = performance.now() - lastTime > 90 ? 0 : velocityY;
+        if (touch ? commitsSwipe(dy, speed, window.innerHeight) : dy >= 64 || (dy >= 28 && speed >= 0.35)) {
           setFullScreen(false);
         } else {
           resetPullStyles();
@@ -786,6 +796,7 @@ export function FullScreenPlayer() {
         aria-modal="true"
         aria-label="Now Playing"
         data-full-screen
+        style={config.ios ? { touchAction: 'pan-x pinch-zoom' } : undefined}
         data-paused={!playing || undefined}
         onPointerMove={wake}
         onPointerDown={handleTopPullDown}
@@ -875,7 +886,7 @@ export function FullScreenPlayer() {
           aria-label="Player"
         >
           <div ref={artSlotRef} className={`mx-auto w-(--art) ${playError ? 'max-sm:[--art:min(84vw,calc(100dvh-418px))]' : 'max-sm:[--art:min(84vw,calc(100dvh-360px))]'} ${column ? 'max-md:hidden' : ''} ${theater ? 'hidden' : ''}`}>
-            <div ref={artFlyRef} className="origin-center">
+            <div ref={artFlyRef} className={config.ios ? 'origin-center select-none [&_img]:pointer-events-none' : 'origin-center'}>
               {/* Shrinks a touch while paused, as Apple's does. Beside a column, a music video plays here at 16:9. */}
               <div
                 className={`relative w-(--art) rounded-[10px] shadow-[0_8px_32px_#00000040] transition-[scale] duration-450 ease-[cubic-bezier(0.34,1.3,0.64,1)] motion-reduce:transition-none${

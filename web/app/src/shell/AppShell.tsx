@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+﻿import { Suspense, useEffect, useRef } from 'react';
 import { resumeSession } from '@/party/listenTogether';
 import { startPartySync } from '@/party/partySync';
 import { useDiscordPresence } from '@/playback/discordPresence';
@@ -26,6 +26,8 @@ import { SongInfoDialog } from './SongInfoDialog';
 import { Toaster } from '@/components/Toaster';
 import { FullScreenPlayer } from './fullScreenLoader';
 import { useRouteMemoryAndScroll } from './navigationMemory';
+import { EdgeNavigation } from './EdgeNavigation';
+import { usePhoneLayout } from './usePhoneLayout';
 
 const mobile = isMobileBrowser();
 
@@ -65,11 +67,7 @@ export function AppShell() {
   const extension = useExtension();
   const bannerDismissed = useUi((s) => s.installBannerDismissed);
   const dismissBanner = useUi((s) => s.dismissInstallBanner);
-  const fullScreen = useUi((s) => s.fullScreen);
-  const [fullScreenMounted, setFullScreenMounted] = useState(fullScreen);
-  if (fullScreen && !fullScreenMounted) setFullScreenMounted(true);
-  useEffect(() => { if (!fullScreen) setFullScreenMounted(false); }, [fullScreen]);
-
+  const phone = usePhoneLayout();
 
   const scrollRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -169,11 +167,11 @@ export function AppShell() {
           />
           <SidePanel />
         </div>
-        <PlayerBar />
-        {config.ios && <MobilePlayerBar />}
+        {config.ios && phone ? <MobilePlayerBar /> : <PlayerBar />}
       </div>
       {banner}
-<FullScreenHost />
+      <FullScreenHost />
+      {config.ios && <EdgeNavigation />}
       <AudioPipelineDialog />
       <SongInfoDialog />
       <Toaster />

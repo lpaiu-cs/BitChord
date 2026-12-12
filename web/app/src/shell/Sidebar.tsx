@@ -1,5 +1,5 @@
 import { ArrowUpRight, ListMusic, Settings } from 'lucide-react';
-import type { MouseEvent } from 'react';
+import { useEffect, type MouseEvent } from 'react';
 import { MdOutlineExtension } from 'react-icons/md';
 import { useLocation, useNavigate } from 'react-router';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
@@ -224,6 +224,12 @@ export function Sidebar() {
   const spotifySignedIn = useSpotifySignedIn();
   const close = () => setDrawerOpen(false);
   const inSettings = isSettingsPath(location.pathname);
+
+  // The pinned sidebar replaces the drawer when the window widens.
+  // Its old open flag must not consume the next back swipe.
+  useEffect(() => {
+    if (!phone && drawerOpen) setDrawerOpen(false);
+  }, [phone, drawerOpen, setDrawerOpen]);
 
   return (
     <>

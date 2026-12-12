@@ -45,7 +45,7 @@ export function asEntry(track: Track, tier: QueueTier, source: QueueSource | nul
   return { entryId: entryId ?? newEntryId(), track, tier, source };
 }
 
-function upcomingUserQueue(timeline: readonly QueueEntry[], currentIndex: number): QueueEntry[] {
+export function upcomingUserQueue(timeline: readonly QueueEntry[], currentIndex: number): QueueEntry[] {
   if (currentIndex < 0 || currentIndex >= timeline.length) return [];
   return timeline.slice(currentIndex + 1).filter((e) => e.tier === 'user');
 }
@@ -81,6 +81,27 @@ export function buildOneOffQueue(
   source: QueueSource,
 ): QueueEntry[] {
   return [asEntry(track, 'context', source), ...upcomingUserQueue(current, currentIndex)];
+}
+
+/** A single song picked on iOS leaves the unfinished album/playlist and
+ * manually queued songs in place. Only recommendations get a new seed. */
+export function playSingleKeepingQueue(current: readonly QueueEntry[], index: number, track: Track, source: QueueSource): QueueEntry[] {
+  const remaining = current.slice(index + 1).filter((e) => e.tier !== 'autoplay');
+  return [asEntry(track, 'context', source), ...remaining];
+}
+
+/** Move one occurrence, by position, so other entries (including duplicates)
+ * stay in their original order. Play Next pins it to the manual queue. */
+export function moveUpcomingToFront(
+  queue: readonly QueueEntry[], index: number, target: number, mode: 'now' | 'next',
+): QueueEntry[] | null {
+  const selected = queue[target];
+  if (!queue[index] || target <= index || !selected) return null;
+  const next = queue.slice();
+  next.splice(target, 1);
+  const tier = mode === 'next' ? 'user' : selected.tier === 'autoplay' ? 'context' : selected.tier;
+  next.splice(index + 1, 0, tier === selected.tier ? selected : { ...selected, tier });
+  return next;
 }
 
 /**

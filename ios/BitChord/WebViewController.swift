@@ -71,7 +71,10 @@ final class WebViewController: UIViewController {
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
-        webView.allowsBackForwardNavigationGestures = true
+        // The player and its panels share a URL with the page below. Let
+        // the shell dismiss them first and use the router's exact history
+        // entry. WebKit's snapshot gesture can skip pushState entries.
+        webView.allowsBackForwardNavigationGestures = false
         // A long press on a link would open a web preview of the app's own pages.
         webView.allowsLinkPreview = false
         webView.navigationDelegate = self
