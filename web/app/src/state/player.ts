@@ -238,7 +238,8 @@ export function revertToOriginal(): boolean {
  */
 export function getPlayhead(): { sec: number; paused: boolean } | null {
   const audio = getAudio();
-  const { mixing, nowPlaying } = usePlayer.getState();
+  const { mixing, nowPlaying, status } = usePlayer.getState();
+  if (config.ios && status === 'error' && restoredPositionSec !== null) return { sec: restoredPositionSec, paused: true };
   if (mixing && graph && nowPlaying) {
     const sec = graph.dj.mixPlayhead(nowPlaying.videoId);
     if (sec !== null) return { sec, paused: false };
@@ -322,8 +323,10 @@ function getDecks(): Promise<Deck[]> {
       const engine = new YouTubeEngine(audio);
       const deck: Deck = { engine, audio, gain: 1, holds: null };
       holdAcrossGaps(audio, { inFront: () => decks?.[active] === deck, knownSec: () => deck.holds?.durationSec ?? 0 });
-      engine.onFatal = (videoId, message) => {
+      engine.onFatal = (videoId, message, _permanent, resumeAt) => {
         if (decks?.[active] !== deck) return;
+        if (usePlayer.getState().nowPlaying?.videoId !== videoId) return;
+        if (config.ios && resumeAt !== undefined) restoredPositionSec = resumeAt;
         trackLog.e(`stopped: ${message}`, videoId);
         usePlayer.setState({ status: 'error', error: message });
       };
@@ -906,7 +909,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   seek(seconds) {
     const audio = getAudio();
     const { nowPlaying } = get();
-    if (!audio || (prefetching && nowPlaying && prefetching.videoId === nowPlaying.videoId)) {
+    if (!audio || (config.ios && get().status === 'error') || (prefetching && nowPlaying && prefetching.videoId === nowPlaying.videoId)) {
       if (!nowPlaying) return;
       const limit = nowPlaying.durationSec > 0 ? nowPlaying.durationSec : seconds;
       const clamped = Math.max(0, Math.min(seconds, limit));
@@ -1096,7 +1099,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     const track = await deck.engine.load(entry.track.videoId, { startSec, autoplay, manualRetry, meta: metaOf(entry.track), inParty: inParty() });
     if (token !== loadToken) return;
     applyTrack(track, entry.track);
-    if (!autoplay) usePlayer.setState({ status: 'paused' });
+    if (!autoplay || (config.ios && deck.audio.paused)) usePlayer.setState({ status: 'paused' });
     afterTrackStarted();
     convertNextMusicOnly();
     syncAutomix();
@@ -1111,6 +1114,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
       await deck.engine.stop().catch(() => {});
       if (token !== loadToken) return;
     }
+    if (config.ios) restoredPositionSec = startSec;
     const message = error instanceof Error ? error.message : String(error);
     usePlayer.setState({ status: 'error', error: message });
     // A track the player reached on its own that can't play is skipped, as on the phone.

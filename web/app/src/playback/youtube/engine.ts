@@ -27,6 +27,7 @@ import {
   worthSwapping,
 } from '@/addons/upgrade';
 import { getInnertube, getSignedInnertube } from './innertube';
+import { HLS_MIME, iosAudioPlaylist, MediaAccessError, watchIosBuffering } from './iosAudio';
 import { premiumRouteActive } from './premium';
 import {
   CLIENT_ATTEMPTS,
@@ -172,10 +173,11 @@ export class YouTubeEngine {
   private onYouTube: { videoId: string; meta: TrackMeta; kbps: number | null } | null = null;
   /** Stops the loaded track's addon lookup and second look; a new load, a stop, or a revert ends them. */
   private trackAbort: AbortController | null = null;
+  private stopWatchingBuffer: (() => void) | null = null;
   private preferredCodecs: string[];
 
   /** Raised when a track can't be played at all, after every fallback. */
-  onFatal: (videoId: string, message: string, permanent: boolean) => void = () => {};
+  onFatal: (videoId: string, message: string, permanent: boolean, resumeAt?: number) => void = () => {};
   /** Raised when the engine moved a track to another client mid-playback. */
   onRecovered: (track: LoadedTrack) => void = () => {};
   /** Optional dual-deck equal-power crossfade hook for upgrading seamlessly from normal to lossless. */
@@ -216,6 +218,7 @@ export class YouTubeEngine {
       // the body built at 0.4s). With no Shaka-level retries, the failure
       // callback restarts streaming instead, which builds a fresh request.
       streaming: {
+        ...(config.ios && { preferNativeHls: true }),
         bufferingGoal: 45,
         rebufferingGoal: 0.01,
         bufferBehind: 30,
@@ -360,6 +363,9 @@ export class YouTubeEngine {
           const track = await this.startStream(player, resolved, startSec, autoplay, generation);
           this.checkCurrent(generation);
           this.verificationFor = null;
+          if (config.ios) {
+            this.stopWatchingBuffer = watchIosBuffering(this.audio, () => this.recoverPlainFile('Audio stopped advancing'));
+          }
           trackLog.i(
             `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
             videoId,
@@ -371,7 +377,18 @@ export class YouTubeEngine {
           }
           return track;
         } catch (error) {
+          this.checkCurrent(generation);
           if (error instanceof SupersededError) throw error;
+          if (config.ios) {
+            // A late play() must not start audio after a timeout or trigger
+            // recovery for a load that never started.
+            this.current = null;
+            this.direct = null;
+            this.audio.pause();
+            await player.unload();
+            this.checkCurrent(generation);
+            if (error instanceof MediaAccessError) throw error;
+          }
           lastError = error;
           // A response asked for ahead of time may have gone stale (its URL is
           // bound to the address it was asked from): ask the same client afresh.
@@ -383,6 +400,7 @@ export class YouTubeEngine {
           // On iOS there is no other client to move to, and a slow network
           // isn't the client's fault: the next play asks it again.
           if (config.ios) {
+            if (error instanceof StartupTimeout) throw error;
             trackLog.w(`Audio file failed: ${describe(error)}`, videoId);
             throw new Error('Couldn’t load the audio. Try again or choose another song.', { cause: error });
           }
@@ -429,6 +447,8 @@ export class YouTubeEngine {
 
   /** Ends whatever the last track was still looking for. */
   private abandonTrack() {
+    this.stopWatchingBuffer?.();
+    this.stopWatchingBuffer = null;
     this.trackAbort?.abort();
     this.trackAbort = null;
     if (this.onYouTube) endUpgrade(this.onYouTube.videoId);
@@ -770,6 +790,7 @@ export class YouTubeEngine {
   ): Promise<LoadedTrack> {
     const { videoId, client, info, signed } = resolved;
     await player.unload();
+    this.checkCurrent(generation);
     this.adapter?.dispose();
     this.adapter = null;
     this.current = { videoId, client, signed };
@@ -777,16 +798,13 @@ export class YouTubeEngine {
     this.proxyMedia = false;
     this.addonPlaying = null;
 
-    const direct = hasDirectAudio(info);
+    const direct = hasDirectAudio(info) || (config.ios && !!info.streaming_data?.hls_manifest_url);
     const mode = direct ? 'direct' : 'SABR';
     let selected: { label: string; stats: Omit<StreamStats, 'mode'> };
     if (config.ios) {
-      // The iOS app's web view has no Media Source Extensions (and WebKit's
-      // ManagedMediaSource stops fetching once the app is in the background),
-      // so it plays YouTube's AAC rendition as a plain file: AVFoundation
-      // fetches it by range itself and keeps playing on the lock screen.
+      // Use native audio in both cases so the lock screen keeps working.
       if (!direct) throw new Error(`${client} offers SABR only, which needs Media Source Extensions`);
-      selected = await this.loadPlainFile(player, resolved, startSec, generation);
+      selected = await this.loadIosAudio(player, resolved, startSec, generation);
     } else {
       const manifest = direct ? await this.directManifest(resolved) : await this.sabrManifest(player, resolved);
       this.checkCurrent(generation);
@@ -800,13 +818,16 @@ export class YouTubeEngine {
     if (direct) this.direct = resolved;
 
     if (autoplay) {
-      await this.audio.play().catch((error: unknown) => {
+      const playing = this.audio.play();
+      await (config.ios ? startup(playing, 'audio playback') : playing).catch((error: unknown) => {
         // Autoplay without a gesture is refused; the track is loaded and the
         // play button will start it.
         if (error instanceof DOMException && error.name === 'NotAllowedError') {
           trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
+          autoplay = false;
         } else throw error;
       });
+      this.checkCurrent(generation);
     }
     // iOS WebKit buffers past the metadata only once asked to play, so a
     // track loaded paused (the sleep timer's "after this song") would never
@@ -860,18 +881,28 @@ export class YouTubeEngine {
     });
   }
 
-  /**
-   * The iOS app's way to play a direct response: its best AAC rendition as a
-   * plain file on the element (Shaka's src= mode), deciphered by YouTube.js
-   * and carrying the streaming token for the BotGuard clients, as the DASH
-   * manifest's URLs would.
-   */
-  private async loadPlainFile(
+  /** Prefer the server's segmented AAC stream. Plain AAC remains available
+   * when a response has no usable audio-only HLS playlist. */
+  private async loadIosAudio(
     player: shaka.Player,
     { videoId, client, info, yt }: ResolvedPlayer,
     startSec: number,
     generation: number,
   ): Promise<{ label: string; stats: Omit<StreamStats, 'mode'> }> {
+    const master = info.streaming_data?.hls_manifest_url;
+    if (master && this.audio.canPlayType(HLS_MIME)) {
+      const controller = (this.trackAbort = new AbortController());
+      const playlist = await timed('audio playlist', videoId, () => iosAudioPlaylist(master, controller));
+      this.checkCurrent(generation);
+      if (playlist) {
+        await timed(`${client} HLS load`, videoId, () => startup(player.load(playlist, startSec, HLS_MIME), 'HLS metadata'));
+        this.checkCurrent(generation);
+        return {
+          label: 'HLS AAC',
+          stats: { codec: 'AAC', itag: null, bitrateKbps: null, sampleRateHz: null, channels: null },
+        };
+      }
+    }
     const format = plainAudioFormat(info);
     if (!format) throw new Error(`${client} has no AAC rendition to play as a file`);
     const url = new URL(await format.decipher(yt.session.player));
@@ -881,15 +912,8 @@ export class YouTubeEngine {
     // Shaka's src= load waits for the element's metadata with no end of its
     // own: a file that never answers would hold the track (and everything
     // after it) at "loading" forever. The next load or stop cancels it.
-    const loading = player.load(url.toString(), startSec, 'audio/mp4');
-    loading.catch(() => undefined);
     await timed(`${client} file load`, videoId, () =>
-      Promise.race([
-        loading,
-        sleep(FIRST_AUDIO_TIMEOUT_MS).then(() => {
-          throw new Error(`the file gave no metadata within ${FIRST_AUDIO_TIMEOUT_MS / 1000}s`);
-        }),
-      ]),
+      startup(player.load(url.toString(), startSec, 'audio/mp4'), 'file metadata'),
     );
     this.checkCurrent(generation);
     const kbps = Math.round((format.average_bitrate ?? format.bitrate) / 1000) || null;
@@ -1099,8 +1123,9 @@ export class YouTubeEngine {
     recent.push(now);
     this.plainFileFailures = { videoId: current.videoId, at: recent };
     if (recent.length > PLAIN_FILE_RETRIES) {
+      const position = this.audio.currentTime;
       void this.stop();
-      this.onFatal(current.videoId, `the stream kept failing: ${line}`, false);
+      this.onFatal(current.videoId, 'The stream kept stopping. Check your connection and try again.', false, position);
       return;
     }
     trackLog.i(`stream failed (${recent.length} of ${PLAIN_FILE_RETRIES}); asking for a fresh URL`, current.videoId);
@@ -1129,12 +1154,12 @@ export class YouTubeEngine {
       } catch (error) {
         if (error instanceof SupersededError || generation !== this.generation) return;
         failure = error;
-        if (error instanceof UnplayableError || error instanceof VerificationRequiredError) break;
+        if (error instanceof UnplayableError || error instanceof VerificationRequiredError || error instanceof MediaAccessError) break;
         trackLog.w(`fresh URL attempt ${attempt + 1} of ${PLAIN_FILE_RELOAD_PAUSES_MS.length} failed: ${describe(error)}`, videoId);
       }
     }
     void this.stop();
-    this.onFatal(videoId, describe(failure), failure instanceof UnplayableError);
+    this.onFatal(videoId, describe(failure), failure instanceof UnplayableError, resumeAt);
   }
 
   async stop(): Promise<void> {
@@ -1162,7 +1187,7 @@ function codecName(codec: string | null): string | null {
 
 /** Whether the response carries audio URLs to fetch directly (VISIONOS does; the web clients only offer SABR). */
 function hasDirectAudio(info: YT.VideoInfo): boolean {
-  return !!info.streaming_data?.adaptive_formats.some((f) => f.has_audio && !f.has_video && (f.url || f.signature_cipher || f.cipher));
+  return !!info.streaming_data?.adaptive_formats?.some((f) => f.has_audio && !f.has_video && (f.url || f.signature_cipher || f.cipher));
 }
 
 /**
@@ -1193,6 +1218,23 @@ function isRefusal(error: shaka.util.Error): boolean {
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+class StartupTimeout extends Error {}
+
+/** WebKit can leave both src= metadata and play() pending indefinitely. */
+async function startup(task: Promise<unknown>, stage: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      task,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new StartupTimeout(`Timed out waiting for ${stage}. Check your connection and try again.`)), FIRST_AUDIO_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** The iOS plain file: fresh URLs per track within the window below, before the track counts as failed. */
 const PLAIN_FILE_RETRIES = 3;

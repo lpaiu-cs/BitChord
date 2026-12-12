@@ -200,7 +200,7 @@ final class SmokeTests: XCTestCase {
         }
         print("Track log:\n\(log)")
         if log.contains("playing via") {
-            XCTAssertTrue(log.contains("file direct"), "played, but not as the iOS plain file:\n\(log)")
+            XCTAssertTrue(log.contains("HLS AAC direct") || log.contains("file direct"), "expected native iOS audio:\n\(log)")
             XCTAssertFalse(log.contains("autoplay was blocked"), "loaded, but WebKit wouldn't start it:\n\(log)")
             return
         }

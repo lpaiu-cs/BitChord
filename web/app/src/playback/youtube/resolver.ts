@@ -300,7 +300,8 @@ export async function resolvePlayer(
       const status = info.playability_status?.status;
       const ms = Math.round(performance.now() - started);
       const streaming = info.streaming_data;
-      const playable = !!streaming?.server_abr_streaming_url || !!streaming?.adaptive_formats.some((f) => f.has_audio && !f.has_video);
+      const playable = (config.ios && !!streaming?.hls_manifest_url) || !!streaming?.server_abr_streaming_url ||
+        !!streaming?.adaptive_formats?.some((f) => f.has_audio && !f.has_video);
       if (status === 'OK' && playable) {
         trackLog.d(`${client}${signed ? ' (signed in)' : ''} answered OK in ${ms}ms`, videoId);
         return { videoId, client, info, yt, signed };
@@ -318,7 +319,8 @@ export async function resolvePlayer(
         permanent = verdict;
         ageGated ||= AGE_GATE.test(reason);
       }
-      excludeClient(videoId, client, `${status}: ${reason} (${ms}ms)`, signed);
+      if (!config.ios || verdict) excludeClient(videoId, client, `${status}: ${reason} (${ms}ms)`, signed);
+      else trackLog.w(`${client}: ${reason} (${ms}ms)`, videoId);
     } catch (error) {
       if (error instanceof VerificationRequiredError) throw error;
       lastReason = String(error);

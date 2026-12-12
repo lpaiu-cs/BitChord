@@ -55,3 +55,11 @@ it('uses the same iOS duration for the timestamps, accessible slider, keys and t
     vi.unstubAllGlobals();
   }
 });
+
+it('shows hours for long mixes without rounding up before each second', async () => {
+  const { clock } = await import('./useScrubber');
+  expect(clock(3599.99)).toBe('59:59');
+  expect(clock(3600)).toBe('1:00:00');
+  expect(clock(7313.85)).toBe('2:01:53');
+  expect(clock(40000)).toBe('11:06:40');
+});
