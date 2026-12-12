@@ -309,8 +309,8 @@ export function getMixBeat(): { phase: number | null } | null {
 
 function getDecks(): Promise<Deck[]> {
   decksPromise ??= (async () => {
-    // Shaka, YouTube.js and googlevideo are the heavy part of the app; they
-    // load on the first play, not with the page (prompt §3).
+    // The iOS shell may already have imported the bundled engine at idle.
+    // The audio elements themselves are only created on first use.
     const { YouTubeEngine } = await import('@/playback/youtube/engine');
     decks = [0, 1].map((n) => {
       const audio = new Audio();
@@ -1198,17 +1198,16 @@ function afterTrackStarted() {
 }
 
 /**
- * The iOS app: the next track's player response, asked for while this one
- * plays (YouTubeEngine.prepare), so the switch in the background has one
- * round trip fewer to make before iOS suspends the app.
+ * On iOS, get the next track's player response and audio playlist URL
+ * while this one plays, before the short background handoff window.
  */
 function prepareNextStream() {
   if (!config.ios || !decks) return;
   const { queue, index, repeat, status } = usePlayer.getState();
-  if (repeat === 'one' || status === 'error') return;
+  if (status !== 'playing' || decks[active]!.engine.isLoading) return;
   const next = queue[index + 1] ?? (repeat === 'all' ? queue[0] : undefined);
-  if (!next || next === queue[index]) return;
-  void decks[active]!.engine.prepare(next.track.videoId).catch(() => undefined);
+  const id = repeat !== 'one' && next && next !== queue[index] ? next.track.videoId : null;
+  void decks[active]!.engine.prepare(id).catch(() => undefined);
 }
 
 if (config.ios) {
@@ -1216,7 +1215,8 @@ if (config.ios) {
   // which track is next: prepare that one instead.
   let preparing: ReturnType<typeof setTimeout> | undefined;
   usePlayer.subscribe((s, prev) => {
-    if (s.queue === prev.queue && s.index === prev.index && s.repeat === prev.repeat) return;
+    const resumed = s.status === 'playing' && prev.status !== 'playing';
+    if (!resumed && s.queue === prev.queue && s.index === prev.index && s.repeat === prev.repeat) return;
     clearTimeout(preparing);
     preparing = setTimeout(prepareNextStream, 1_000);
   });

@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
+import { connection, metered } from '@/lib/connection';
 import { usePlayer } from '@/state/player';
 import { fetchCanvas } from './api';
 
@@ -22,15 +23,7 @@ export function useReducedMotion(): boolean {
   );
 }
 
-type Connection = EventTarget & { saveData?: boolean; type?: string };
-const connection = (): Connection | undefined =>
-  typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { connection?: Connection }).connection;
-
-/** Save-Data, or a cellular link where the browser says so (Network Information API: Chromium, and the iOS app's own). */
-export function metered(): boolean {
-  const link = connection();
-  return !!link?.saveData || link?.type === 'cellular';
-}
+export { metered };
 
 /** metered(), followed: a move from Wi-Fi to cellular stops a clip already playing. */
 export function useMetered(): boolean {
