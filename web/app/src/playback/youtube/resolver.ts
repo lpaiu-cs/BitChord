@@ -258,11 +258,7 @@ export function resolveAhead(yt: Innertube, videoId: string, prepareHls = false)
     asked.preparedAudio = { controller, playlist };
     // Keep a refusal on this promise for the player to surface once. A
     // discarded queue entry must not produce an unhandled rejection.
-    void playlist.then((url) => {
-      // Do not turn a transient failure during preparation into a decision
-      // to use the plain file, possibly many minutes later.
-      if (!url) asked.preparedAudio = undefined;
-    }, () => {});
+    void playlist.catch(() => {});
   }, (error: unknown) => {
     // A check is handed to the player once. Queue edits must not retry it.
     if (ahead === asked && !(error instanceof VerificationRequiredError)) ahead = null;

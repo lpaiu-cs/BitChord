@@ -848,10 +848,12 @@ export class YouTubeEngine {
         if (error instanceof DOMException && error.name === 'NotAllowedError') {
           trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
           autoplay = false;
-        } else if (selected.earlyPlay && error instanceof DOMException && error.name === 'AbortError' && this.audio.paused && !this.audio.error) {
-          // Pausing while WebKit buffers rejects the pending early play().
-          // The metadata has loaded, so keep it paused and ready to resume.
-          autoplay = false;
+        } else if (selected.earlyPlay && error instanceof DOMException && error.name === 'AbortError' && !this.audio.error) {
+          // A pause cancels the first play(). By the time Shaka completes,
+          // the listener may have started the element again. Follow its
+          // current state and wait for data below without issuing a third play.
+          this.checkCurrent(generation);
+          autoplay = !this.audio.paused;
         } else throw error;
       });
       this.checkCurrent(generation);
@@ -919,8 +921,19 @@ export class YouTubeEngine {
   ): Promise<SelectedAudio> {
     const master = info.streaming_data?.hls_manifest_url;
     if (master && this.audio.canPlayType(HLS_MIME)) {
-      const controller = (this.trackAbort = preparedAudio?.controller ?? new AbortController());
-      const playlist = await timed('audio playlist', videoId, () => preparedAudio?.playlist ?? iosAudioPlaylist(master, controller));
+      const playlist = await timed('audio playlist', videoId, async () => {
+        if (preparedAudio) {
+          this.trackAbort = preparedAudio.controller;
+          const url = await preparedAudio.playlist;
+          this.checkCurrent(generation);
+          if (url) return url;
+          // A speculative fetch can time out even after Play has taken it.
+          // Give the foreground request its own signal. Access errors above
+          // are thrown, so they never trigger this retry or the file path.
+        }
+        this.trackAbort = new AbortController();
+        return iosAudioPlaylist(master, this.trackAbort);
+      });
       this.checkCurrent(generation);
       if (playlist) {
         // Shaka waits at least 500 ms after metadata for native HLS captions.

@@ -225,6 +225,47 @@ it.each(['NotAllowedError', 'AbortError'])('keeps a blocked or paused early play
   await engine.stop();
 });
 
+it('keeps a rapid pause and resume during HLS loading even if the first play rejects late', async () => {
+  const { engine, audio } = nativeAudio();
+  let cancel!: (reason: unknown) => void;
+  let paused = true;
+  Object.defineProperty(audio, 'paused', { get: () => paused });
+  vi.mocked(audio.play).mockImplementationOnce(() => {
+    paused = false;
+    return new Promise<void>((_, reject) => { cancel = reject; });
+  }).mockImplementationOnce(async () => {
+    paused = false;
+    audio.dispatchEvent(new Event('play'));
+    audio.dispatchEvent(new Event('playing'));
+  });
+  session.loadFile.mockImplementationOnce(async (url: string) => {
+    audio.src = url;
+    audio.dispatchEvent(new Event('loadstart'));
+    paused = true;
+    audio.dispatchEvent(new Event('pause'));
+    await audio.play();
+    cancel(new DOMException('Interrupted by pause', 'AbortError'));
+  });
+  await expect(engine.load('rapidresume')).resolves.toMatchObject({ format: 'HLS AAC direct' });
+  expect(audio.paused).toBe(false);
+  expect(audio.play).toHaveBeenCalledTimes(2);
+  expect(session.unload).toHaveBeenCalledOnce();
+  await engine.stop();
+});
+
+it('still reports a real media error when WebKit aborts early playback', async () => {
+  const { engine, audio } = nativeAudio();
+  vi.mocked(audio.play).mockRejectedValueOnce(new DOMException('Source failed', 'AbortError'));
+  session.loadFile.mockImplementationOnce(async (url: string) => {
+    audio.src = url;
+    audio.dispatchEvent(new Event('loadstart'));
+    Object.defineProperty(audio, 'error', { value: { code: 2 } });
+  });
+  await expect(engine.load('mediafailed')).rejects.toThrow('Couldn’t load the audio');
+  expect(audio.play).toHaveBeenCalledOnce();
+  expect(session.unload).toHaveBeenCalledTimes(2);
+});
+
 it('uses the plain AAC file if HLS offers no standalone audio', async () => {
   const { engine, fetch, file } = nativeAudio();
   fetch.mockResolvedValueOnce(new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4321\nvideo.m3u8'));
@@ -325,6 +366,60 @@ it('rechecks a temporarily unavailable master at play time instead of sending a 
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(decipher).not.toHaveBeenCalled();
   await engine.stop();
+});
+
+it('rechecks once with a fresh signal when the in-flight playlist taken by Play times out', async () => {
+  const { engine, fetch, decipher } = nativeAudio();
+  vi.useFakeTimers();
+  fetch.mockImplementationOnce((_url, { signal }) => new Promise<Response>((_, reject) => {
+    signal!.addEventListener('abort', () => reject(new DOMException('Timeout', 'AbortError')));
+  }));
+  await engine.prepare('pendingnext');
+  await vi.advanceTimersByTimeAsync(4_800);
+  expect(fetch).toHaveBeenCalledOnce();
+  const playing = engine.load('pendingnext');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(session.unload).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(200);
+  await expect(playing).resolves.toMatchObject({ format: 'HLS AAC direct' });
+  expect(session.guest.actions.execute).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls[0]![1].signal?.aborted).toBe(true);
+  expect(fetch.mock.calls[1]![1].signal?.aborted).toBe(false);
+  expect(decipher).not.toHaveBeenCalled();
+  await engine.stop();
+});
+
+it.each([401, 403, 429])('does not retry an in-flight playlist denied with HTTP %d after Play', async (status) => {
+  const { engine, fetch, decipher } = nativeAudio();
+  let finish!: (response: Response) => void;
+  fetch.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  await engine.prepare('deniedlater');
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  const failed = expect(engine.load('deniedlater')).rejects.toThrow(`HTTP ${status}`);
+  await vi.waitFor(() => expect(session.unload).toHaveBeenCalledOnce());
+  finish(new Response('', { status }));
+  await failed;
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(session.guest.actions.execute).toHaveBeenCalledOnce();
+  expect(decipher).not.toHaveBeenCalled();
+  expect(session.loadFile).not.toHaveBeenCalled();
+});
+
+it('cancels a pending next playlist when stopped without making a foreground retry', async () => {
+  const { engine, fetch } = nativeAudio();
+  fetch.mockImplementationOnce((_url, { signal }) => new Promise<Response>((_, reject) => {
+    signal!.addEventListener('abort', () => reject(new DOMException('Stopped', 'AbortError')));
+  }));
+  await engine.prepare('cancelqueue');
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  const stopped = expect(engine.load('cancelqueue')).rejects.toMatchObject({ name: 'SupersededError' });
+  await vi.waitFor(() => expect(session.unload).toHaveBeenCalledOnce());
+  await engine.stop();
+  await stopped;
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(session.loadFile).not.toHaveBeenCalled();
 });
 
 it.each([{ saveData: true }, { type: 'cellular' }])('waits for Play to fetch a playlist on a metered link (%o)', async (connection) => {
