@@ -51,7 +51,7 @@ const watch = (element: FakeElement, inFront = () => true, knownSec = () => 0) =
 describe('holdAcrossGaps (the iOS app)', () => {
   it('ignores download stalls until playback runs out of data, then asks once per gap', () => {
     const element = new FakeElement();
-    watch(element);
+    const release = watch(element);
     element.at(40);
     element.dispatchEvent(new Event('stalled'));
     element.dispatchEvent(new Event('waiting'));
@@ -68,9 +68,31 @@ describe('holdAcrossGaps (the iOS app)', () => {
     expect(app.hold).toHaveBeenCalledTimes(2);
     element.paused = true;
     element.dispatchEvent(new Event('pause'));
+    release?.();
     element.dispatchEvent(new Event('stalled'));
     expect(app.release).toHaveBeenCalledTimes(2);
     expect(app.hold).toHaveBeenCalledTimes(2);
+    element.paused = false;
+    element.dispatchEvent(new Event('waiting'));
+    expect(app.hold).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the same recovery gap across an internal pause and a failed stream reload', () => {
+    const element = new FakeElement();
+    watch(element);
+    element.readyState = 2;
+    element.dispatchEvent(new Event('waiting'));
+    element.paused = true;
+    element.dispatchEvent(new Event('pause'));
+    element.dispatchEvent(new Event('emptied'));
+    element.dispatchEvent(new Event('loadstart'));
+    element.paused = false;
+    element.dispatchEvent(new Event('waiting'));
+    expect(app.release).not.toHaveBeenCalled();
+    // The two source events renew the task. A repeated wait doesn't.
+    expect(app.hold).toHaveBeenCalledTimes(3);
+    element.dispatchEvent(new Event('playing'));
+    expect(app.release).toHaveBeenCalledOnce();
   });
 
   it('asks once, in the last seconds before the end', () => {

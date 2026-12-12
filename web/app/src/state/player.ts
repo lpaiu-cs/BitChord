@@ -185,6 +185,8 @@ function saveSettings(state: Settings) {
 interface Deck {
   engine: YouTubeEngine;
   audio: HTMLAudioElement;
+  /** End the iOS background hold when the listener explicitly pauses. */
+  releaseHold?: () => void;
   /** The crossfade's share of the volume, 0–1. */
   gain: number;
   /**
@@ -322,7 +324,7 @@ function getDecks(): Promise<Deck[]> {
       if (!config.ios) audio.crossOrigin = 'anonymous';
       const engine = new YouTubeEngine(audio);
       const deck: Deck = { engine, audio, gain: 1, holds: null };
-      holdAcrossGaps(audio, { inFront: () => decks?.[active] === deck, knownSec: () => deck.holds?.durationSec ?? 0 });
+      deck.releaseHold = holdAcrossGaps(audio, { inFront: () => decks?.[active] === deck, knownSec: () => deck.holds?.durationSec ?? 0 });
       engine.onFatal = (videoId, message, _permanent, resumeAt) => {
         if (decks?.[active] !== deck) return;
         if (usePlayer.getState().nowPlaying?.videoId !== videoId) return;
@@ -902,6 +904,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     } else {
       cancelCrossfade();
       audio.pause();
+      decks?.[active]?.releaseHold?.();
     }
     intent();
   },
@@ -1906,6 +1909,7 @@ export const partyPlayer = {
     if (audio && !audio.paused) {
       cancelCrossfade();
       audio.pause();
+      decks?.[active]?.releaseHold?.();
     }
   },
   seekTo(seconds: number): void {

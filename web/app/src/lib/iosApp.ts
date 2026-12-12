@@ -27,13 +27,15 @@ export function playbackDuration(mediaSec: number | undefined, knownSec: number)
  * task) before a track ends, during playback recovery, and when a skip
  * empties the element (the lock screen's next and previous), and lets go of
  * it once audio is playing again. Only the element in front asks: the other
- * one emptying as it's stopped is no gap.
+ * one emptying as it's stopped is no gap. The player calls the returned
+ * release function on an intentional pause. The element's own pause event
+ * also fires during a failed URL refresh, when we still need the task.
  *
  * The end is the earlier of the element's own length and [knownSec], the
  * length YouTube gave, since AVFoundation may read a file as longer than it
  * is (the player ends it a little past YouTube's; state/player.ts).
  */
-export function holdAcrossGaps(audio: HTMLMediaElement, { inFront, knownSec }: { inFront: () => boolean; knownSec: () => number }): void {
+export function holdAcrossGaps(audio: HTMLMediaElement, { inFront, knownSec }: { inFront: () => boolean; knownSec: () => number }): (() => void) | undefined {
   if (!app) return;
   const hold = () => {
     if (inFront()) app.hold(HOLD_SEC);
@@ -51,10 +53,6 @@ export function holdAcrossGaps(audio: HTMLMediaElement, { inFront, knownSec }: {
   };
   audio.addEventListener('stalled', buffering);
   audio.addEventListener('waiting', buffering);
-  audio.addEventListener('pause', () => {
-    if (heldForBuffer && inFront()) app.release();
-    heldForBuffer = false;
-  });
   let heldAhead = false;
   audio.addEventListener('timeupdate', () => {
     const duration = playbackDuration(audio.duration, knownSec());
@@ -67,9 +65,11 @@ export function holdAcrossGaps(audio: HTMLMediaElement, { inFront, knownSec }: {
       hold();
     }
   });
-  audio.addEventListener('playing', () => {
+  const release = () => {
     heldForBuffer = false;
     heldAhead = false;
     if (inFront()) app.release();
-  });
+  };
+  audio.addEventListener('playing', release);
+  return release;
 }
