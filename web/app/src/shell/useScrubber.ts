@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { config } from '@/config';
 import { playbackDuration } from '@/lib/iosApp';
 import { getAudio, getMixBeat, getPlayhead, usePlayer } from '@/state/player';
 
@@ -125,12 +126,24 @@ export function useScrubber(pausedByHost = false) {
         lastRemaining = nextRemaining;
         remaining.current.textContent = nextRemaining;
       }
-      if (!pausedByHost && audio && (!paused || dragging !== null || mix.active || beat)) {
+      if (!config.ios && !pausedByHost && audio && (!paused || dragging !== null || mix.active || beat)) {
         frame = requestAnimationFrame(draw);
       }
     };
     draw();
     if (pausedByHost || !audio) return () => cancelAnimationFrame(frame);
+    // iOS has a single media clock and no beat-synced mixing. Use its events
+    // instead of redrawing the same fraction on every display refresh.
+    if (config.ios) {
+      const refresh = () => { if (!document.hidden) draw(); };
+      const events = ['timeupdate', 'durationchange', 'playing', 'seeked'];
+      for (const event of events) audio.addEventListener(event, refresh);
+      document.addEventListener('visibilitychange', refresh);
+      return () => {
+        for (const event of events) audio.removeEventListener(event, refresh);
+        document.removeEventListener('visibilitychange', refresh);
+      };
+    }
     const onSeeked = () => {
       cancelAnimationFrame(frame);
       draw();

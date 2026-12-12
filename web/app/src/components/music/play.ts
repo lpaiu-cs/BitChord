@@ -18,7 +18,7 @@ export function toTrack(item: Track | MusicItem, fallbackArtwork?: string | null
   };
 }
 
-/** One song on its own (Search, Home, a shelf): the queue is that song, then AutoPlay. */
+/** Play a single song from Search, Home or a shelf without starting a new album. */
 export function playTrack(item: Track | MusicItem, fallbackArtwork?: string | null, source?: QueueSource) {
   const track = toTrack(item, fallbackArtwork);
   usePlayer.getState().playTrack(track, source ?? { title: track.title, type: 'other' });

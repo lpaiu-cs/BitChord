@@ -40,9 +40,18 @@ it('uses the same iOS duration for the timestamps, accessible slider, keys and t
       act(() => { slider.dispatchEvent(new PointerEvent(type, { clientX: 95, bubbles: true })); });
     }
     expect(seek).toHaveBeenLastCalledWith(63.25);
+
+    const frame = vi.spyOn(window, 'requestAnimationFrame');
+    audio.paused = false;
+    audio.currentTime = 75;
+    audio.dispatchEvent(new Event('timeupdate'));
+    expect(slider.getAttribute('aria-valuetext')).toBe('1:15 of 4:13');
+    expect(frame).not.toHaveBeenCalled();
+    frame.mockRestore();
   } finally {
     act(() => root.unmount());
     host.remove();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
 });

@@ -7,6 +7,8 @@ import {
   autoplaySectionStart,
   buildContextQueue,
   computeJumpOrder,
+  moveUpcomingToFront,
+  playSingleKeepingQueue,
   playedUserQueueIndices,
   shuffledStartingOrder,
   shuffledUpcomingOrder,
@@ -32,6 +34,49 @@ function track(videoId: string, title = videoId, artist = 'Arijit Singh'): Track
 const song = (id: string, title: string, artist?: string): Candidate => ({ track: track(id, title, artist), isVideo: false });
 const video = (id: string, title: string, artist?: string): Candidate => ({ track: track(id, title, artist), isVideo: true });
 const ids = (tracks: Track[]) => tracks.map((t) => t.videoId);
+
+describe('iOS Up Next', () => {
+  const source = { type: 'album', title: 'Palette' } as const;
+  const queue = [
+    asEntry(track('playing'), 'context', source),
+    asEntry(track('same'), 'user', null),
+    asEntry(track('second'), 'user', null),
+    asEntry(track('same'), 'user', null),
+    asEntry(track('album'), 'context', source),
+    asEntry(track('related'), 'autoplay', null),
+  ];
+
+  it('plays only the chosen occurrence first, preserving every other entry and its order', () => {
+    const next = moveUpcomingToFront(queue, 0, 3, 'now')!;
+    expect(next).toEqual([queue[0], queue[3], queue[1], queue[2], queue[4], queue[5]]);
+    expect(next[1]).toBe(queue[3]);
+    expect(next[2]).toBe(queue[1]);
+  });
+
+  it('keeps the manual and album queues when playing a recommendation', () => {
+    const next = moveUpcomingToFront(queue, 0, 5, 'now')!;
+    expect(next[1]).toEqual({ ...queue[5], tier: 'context' });
+    expect(next.slice(2)).toEqual(queue.slice(1, 5));
+    expect(queue[5]!.tier).toBe('autoplay');
+  });
+
+  it('pins Play Next once and keeps history and the entry ID', () => {
+    const next = moveUpcomingToFront(queue, 1, 4, 'next')!;
+    expect(next.slice(0, 2)).toEqual(queue.slice(0, 2));
+    expect(next[2]).toEqual({ ...queue[4], tier: 'user' });
+    expect(moveUpcomingToFront(next, 1, 2, 'next')).toEqual(next);
+    expect(next.slice(3)).toEqual([queue[2], queue[3], queue[5]]);
+    for (const target of [0, 1, 6]) expect(moveUpcomingToFront(queue, 1, target, 'next')).toBeNull();
+  });
+
+  it('a search pick retains unplayed manual and album songs and releases recommendations', () => {
+    const next = playSingleKeepingQueue(queue, 1, track('search'), { type: 'search', title: '아이유' });
+    expect(next[0]?.track.videoId).toBe('search');
+    expect(next.slice(1)).toEqual(queue.slice(2, 5));
+    const other = buildContextQueue(next, 0, [track('new album')], 0, source);
+    expect(other.timeline.slice(1)).toEqual(queue.slice(2, 4));
+  });
+});
 
 // Ported from app/src/test/…/QueueBuilderTest.kt
 describe('extendStation (QueueBuilder)', () => {

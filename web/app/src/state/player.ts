@@ -13,6 +13,9 @@ import {
   BACK_RESTARTS_AFTER_SEC,
   buildContextQueue,
   buildOneOffQueue,
+  moveUpcomingToFront,
+  playSingleKeepingQueue,
+  upcomingUserQueue,
   playedUserQueueIndices,
   sectionedOrder,
   shuffledStartingOrder,
@@ -117,6 +120,7 @@ interface PlayerState extends Settings {
   addToQueue: (tracks: Track[], source?: QueueSource | null) => void;
   /** Tapping a row in Up Next (QueueTimeline.computeJumpOrder). */
   jumpTo: (index: number) => void;
+  moveToNext: (index: number) => void;
   removeAt: (index: number) => void;
   /** Moves an upcoming row; both indices are into [queue] and after the playing one. */
   move: (from: number, to: number) => void;
@@ -725,8 +729,10 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   playTrack(track, source) {
     const { queue, index } = get();
-    canonical = null;
-    set({ queue: buildOneOffQueue(queue, index, track, source) });
+    const keep = config.ios && !inParty();
+    if (!keep) canonical = null;
+    const build = keep ? playSingleKeepingQueue : buildOneOffQueue;
+    set({ queue: build(queue, index, track, source) });
     void startAt(0);
     intent();
   },
@@ -735,28 +741,35 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const source: QueueSource = { title: `${track.title} Radio`, type: 'radio', id: `RDAMVM${track.videoId}` };
     const before = get();
     const alreadyPlaying = before.queue[before.index]?.track.videoId === track.videoId;
+    const keep = config.ios && !inParty();
     if (alreadyPlaying) {
-      // The song plays on; the rest of the queue is about to be its station.
-      set({ queue: before.queue.slice(0, before.index + 1) });
+      if (!keep) set({ queue: before.queue.slice(0, before.index + 1) });
     } else {
-      canonical = null;
-      set({ queue: [asEntry(track, 'context', source)] });
+      if (!keep) canonical = null;
+      set({ queue: keep ? playSingleKeepingQueue(before.queue, before.index, track, source) : [asEntry(track, 'context', source)] });
       void startAt(0);
     }
+    const seedId = get().queue[get().index]?.entryId;
     intent();
     try {
       const { fetchRadio } = await import('@/data/music/api');
       const { candidates, seedIsVideo } = await fetchRadio(track.videoId);
       const now = get();
       // Moved on while the station loaded: it's no longer wanted.
-      if (now.queue[now.index]?.track.videoId !== track.videoId) return;
+      const current = now.queue[now.index];
+      if (!current || (keep ? current.entryId !== seedId : current.track.videoId !== track.videoId)) return;
+      // On iOS commit a replacement only once the station has songs. Retain
+      // manual additions made while the radio request was in flight.
+      const base = keep ? [...now.queue.slice(0, now.index + 1), ...upcomingUserQueue(now.queue, now.index)] : now.queue;
       const extra = extendStation(
-        now.queue.map((e) => e.track),
+        base.map((e) => e.track),
         candidates,
         RADIO_LENGTH,
         seedIsVideo && !musicOnlyActive(),
       );
-      set({ queue: [...now.queue, ...extra.map((t) => asEntry(t, 'context', source))] });
+      if (keep && !extra.length) return;
+      if (keep) canonical = null;
+      set({ queue: [...base, ...extra.map((t) => asEntry(t, 'context', source))] });
       exhaustedSeeds.delete(track.videoId);
       trackLog.i(`radio: ${extra.length} tracks from ${track.title}`, track.videoId);
     } catch (error) {
@@ -795,10 +808,26 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   jumpTo(target) {
     const { queue, index } = get();
     if (target === index) return;
+    if (config.ios && !inParty() && target > index) {
+      const next = moveUpcomingToFront(queue, index, target, 'now');
+      if (!next) return;
+      set({ queue: next });
+      void startAt(index + 1);
+      intent();
+      return;
+    }
     const jumped = applyJump(queue, index, target);
     if (!jumped) return;
     set({ queue: jumped.timeline });
     void startAt(jumped.index);
+    intent();
+  },
+
+  moveToNext(at) {
+    const { queue, index } = get();
+    const next = moveUpcomingToFront(queue, index, at, 'next');
+    if (!next) return;
+    set({ queue: next });
     intent();
   },
 
@@ -903,8 +932,9 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     } else {
       // Back to the order the queue had, by section; tracks added since keep their place at the end.
       const known = canonical ?? new Map<string, number>();
+      // The manual section was never shuffled. Respect later Play Next edits.
       const restored = upcoming
-        .map((entry, i) => ({ i, at: known.get(entry.entryId) ?? Number.MAX_SAFE_INTEGER - upcoming.length + i }))
+        .map((entry, i) => ({ i, at: config.ios && entry.tier === 'user' ? i : known.get(entry.entryId) ?? Number.MAX_SAFE_INTEGER - upcoming.length + i }))
         .sort((a, b) => a.at - b.at)
         .map((x) => x.i);
       const order = sectionedOrder(restored, upcoming.map((e) => e.tier));
