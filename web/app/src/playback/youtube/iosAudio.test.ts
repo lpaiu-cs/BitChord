@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
-import { hlsAudioUrl, iosAudioPlaylist, MediaAccessError, watchIosBuffering } from './iosAudio';
+import { hlsAudioUrl, iosAudioPlaylist, MediaAccessError, requestPlaybackSession, watchIosBuffering } from './iosAudio';
 
 const master = 'https://manifest.googlevideo.com/api/master.m3u8';
 const tags = (url = 'audio.m3u8') => [
@@ -17,6 +17,26 @@ const tags = (url = 'audio.m3u8') => [
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('sets WebKit to playback without resetting an active music session on each song', () => {
+  const audioSession = { type: 'auto' };
+  const change = vi.fn();
+  let type = 'auto';
+  Object.defineProperty(audioSession, 'type', {
+    get: () => type, set: (value: string) => { type = value; change(value); },
+  });
+  vi.stubGlobal('navigator', { audioSession });
+  requestPlaybackSession();
+  requestPlaybackSession();
+  expect(change).toHaveBeenCalledExactlyOnceWith('playback');
+});
+
+it('can play on a WebKit version with no writable audio session', () => {
+  vi.stubGlobal('navigator', {});
+  expect(requestPlaybackSession).not.toThrow();
+  vi.stubGlobal('navigator', { audioSession: Object.freeze({ type: 'auto' }) });
+  expect(requestPlaybackSession).not.toThrow();
 });
 
 it('selects the default AAC-LC audio by its group and keeps the server-provided URL', () => {

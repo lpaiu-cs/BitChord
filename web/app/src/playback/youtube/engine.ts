@@ -28,7 +28,7 @@ import {
   worthSwapping,
 } from '@/addons/upgrade';
 import { getInnertube, getSignedInnertube } from './innertube';
-import { HLS_MIME, iosAudioPlaylist, MediaAccessError, watchIosBuffering } from './iosAudio';
+import { HLS_MIME, iosAudioPlaylist, MediaAccessError, requestPlaybackSession, watchIosBuffering } from './iosAudio';
 import { premiumRouteActive } from './premium';
 import {
   CLIENT_ATTEMPTS,
@@ -229,7 +229,11 @@ export class YouTubeEngine {
       streaming: {
         ...(config.ios && { preferNativeHls: true }),
         bufferingGoal: 45,
-        rebufferingGoal: 0.01,
+        // A positive goal makes Shaka set playbackRate to 0 on an empty
+        // buffered range. iOS can suspend the page before JS restores it.
+        // Use Shaka's event-only mode for native HLS and AAC so AVFoundation
+        // can resume on its own while the screen is locked.
+        rebufferingGoal: config.ios ? 0 : 0.01,
         bufferBehind: 30,
         retryParameters: { maxAttempts: 1, baseDelay: 1000, backoffFactor: 1, fuzzFactor: 0.5, timeout: 30_000 },
         // A refusal is handled by moving to the next client (onShakaError);
@@ -919,6 +923,7 @@ export class YouTubeEngine {
     generation: number,
     autoplay: boolean,
   ): Promise<SelectedAudio> {
+    requestPlaybackSession();
     const master = info.streaming_data?.hls_manifest_url;
     if (master && this.audio.canPlayType(HLS_MIME)) {
       const playlist = await timed('audio playlist', videoId, async () => {

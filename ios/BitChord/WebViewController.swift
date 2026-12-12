@@ -148,6 +148,7 @@ final class WebViewController: UIViewController {
     }
 
     @objc private func cameToForeground() {
+        hold.release()
         guard let url = reloadOnForeground else { return }
         reloadOnForeground = nil
         webView.load(URLRequest(url: url))

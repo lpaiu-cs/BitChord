@@ -24,21 +24,35 @@ export function playbackDuration(mediaSec: number | undefined, knownSec: number)
  * Keeps the iOS app running across the gap between two songs. iOS suspends an
  * app in the background once its audio stops, and the page that would load
  * the next track goes with it; so the app asks for a moment (a background
- * task) before a track ends, when it ends, stalls or fails, and when a skip
+ * task) before a track ends, during playback recovery, and when a skip
  * empties the element (the lock screen's next and previous), and lets go of
  * it once audio is playing again. Only the element in front asks: the other
- * one emptying as it's stopped is no gap.
+ * one emptying as it's stopped is no gap. The player calls the returned
+ * release function on an intentional pause. The element's own pause event
+ * also fires during a failed URL refresh, when we still need the task.
  *
  * The end is the earlier of the element's own length and [knownSec], the
  * length YouTube gave, since AVFoundation may read a file as longer than it
  * is (the player ends it a little past YouTube's; state/player.ts).
  */
-export function holdAcrossGaps(audio: HTMLMediaElement, { inFront, knownSec }: { inFront: () => boolean; knownSec: () => number }): void {
+export function holdAcrossGaps(audio: HTMLMediaElement, { inFront, knownSec }: { inFront: () => boolean; knownSec: () => number }): (() => void) | undefined {
   if (!app) return;
   const hold = () => {
     if (inFront()) app.hold(HOLD_SEC);
   };
-  for (const event of ['ended', 'stalled', 'waiting', 'error', 'emptied', 'loadstart'] as const) audio.addEventListener(event, hold);
+  for (const event of ['ended', 'error', 'emptied', 'loadstart'] as const) audio.addEventListener(event, hold);
+  // HLS often stops downloading while there's still plenty to play. Only
+  // ask once when playback runs out of data, so watchIosBuffering can
+  // request a new URL if the native player doesn't resume on its own.
+  let heldForBuffer = false;
+  const buffering = () => {
+    if (heldForBuffer || !inFront() || audio.paused || audio.ended || audio.error) return;
+    if (audio.readyState >= audio.HAVE_FUTURE_DATA) return;
+    heldForBuffer = true;
+    app.hold(HOLD_SEC);
+  };
+  audio.addEventListener('stalled', buffering);
+  audio.addEventListener('waiting', buffering);
   let heldAhead = false;
   audio.addEventListener('timeupdate', () => {
     const duration = playbackDuration(audio.duration, knownSec());
@@ -51,8 +65,11 @@ export function holdAcrossGaps(audio: HTMLMediaElement, { inFront, knownSec }: {
       hold();
     }
   });
-  audio.addEventListener('playing', () => {
+  const release = () => {
+    heldForBuffer = false;
     heldAhead = false;
     if (inFront()) app.release();
-  });
+  };
+  audio.addEventListener('playing', release);
+  return release;
 }

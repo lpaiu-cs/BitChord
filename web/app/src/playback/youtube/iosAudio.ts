@@ -1,6 +1,16 @@
 /** AVFoundation can seek an audio-only HLS rendition without opening a whole DASH file. */
 export const HLS_MIME = 'application/vnd.apple.mpegurl';
 
+/** Match the host's AVAudioSession on the WebKit side before starting audio. */
+export function requestPlaybackSession(): void {
+  try {
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (session && session.type !== 'playback') session.type = 'playback';
+  } catch {
+    // The native app still sets .playback on systems that don't allow this API.
+  }
+}
+
 function mediaUrl(value: string, base?: string): string | null {
   try {
     const url = new URL(value, base);

@@ -11,6 +11,7 @@ const session = vi.hoisted(() => ({
   guest: { actions: { execute: vi.fn() }, session: {} },
   account: { actions: { execute: vi.fn() }, session: {} },
   signedIn: false,
+  configure: vi.fn(),
   loadFile: vi.fn(),
   unload: vi.fn(),
 }));
@@ -31,7 +32,7 @@ vi.mock('shaka-player/dist/shaka-player.compiled', () => ({
     util: { Error: class extends Error {} },
     polyfill: { installAll() {} },
     Player: class {
-      configure() {}
+      configure = session.configure;
       attach() {}
       getNetworkingEngine() { return null; }
       addEventListener() {}
@@ -131,6 +132,15 @@ function nativeAudio() {
   vi.stubGlobal('fetch', fetch);
   return { engine: new YouTubeEngine(audio), audio, fetch, decipher, file };
 }
+
+it('lets native iOS audio resume after a buffer gap without a JavaScript rate change', async () => {
+  const { engine } = nativeAudio();
+  await engine.load('longmixtest');
+  expect(session.configure).toHaveBeenCalledWith(expect.objectContaining({
+    streaming: expect.objectContaining({ preferNativeHls: true, rebufferingGoal: 0 }),
+  }));
+  await engine.stop();
+});
 
 it('starts a long mix on native audio-only HLS at the saved position', async () => {
   const { engine, fetch, decipher } = nativeAudio();
