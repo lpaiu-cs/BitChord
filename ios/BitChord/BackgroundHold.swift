@@ -4,7 +4,7 @@ import UIKit
 /// background. iOS suspends an app once its audio stops, and the page that
 /// would start the next track goes with it; a background task gives it the
 /// few seconds that takes. The page asks for it (`window.bitchordIOS.hold`)
-/// when a track ends or stalls, and lets go once audio is playing again.
+/// when a track ends or fails, and lets go once audio is playing again.
 @MainActor
 final class BackgroundHold {
     private var task: UIBackgroundTaskIdentifier = .invalid
