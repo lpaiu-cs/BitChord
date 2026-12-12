@@ -27,6 +27,8 @@ vi.mock('./AccountButton', () => ({
 }));
 
 import { Sidebar } from './Sidebar';
+import { useUi } from '@/state/ui';
+import * as layout from './usePhoneLayout';
 import {
   getLastNonSettingsHref,
   getLastSearchHref,
@@ -106,6 +108,27 @@ function scrollPageTo(top: number) {
 }
 
 describe('navigationMemory', () => {
+  it('releases the drawer when the window widens so the next swipe can go back', () => {
+    const phone = vi.spyOn(layout, 'usePhoneLayout').mockReturnValue(true);
+    const render = () => act(() => {
+      root.render(createElement(MemoryRouter, { initialEntries: ['/search'] }, createElement(Harness)));
+    });
+    try {
+      useUi.getState().setDrawerOpen(true);
+      render();
+      expect(useUi.getState().drawerOpen).toBe(true);
+      phone.mockReturnValue(false);
+      render();
+      expect(useUi.getState().drawerOpen).toBe(false);
+      phone.mockReturnValue(true);
+      render();
+      expect(host.querySelector('nav')?.dataset.open).toBe('false');
+    } finally {
+      phone.mockRestore();
+      act(() => useUi.getState().setDrawerOpen(false));
+    }
+  });
+
   it('tracks last non-settings route and last search URL with query params', () => {
     recordLocation({ pathname: '/search', search: '?q=khalid' });
     expect(getLastSearchHref()).toBe('/search?q=khalid');
