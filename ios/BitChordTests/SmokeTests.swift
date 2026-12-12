@@ -195,13 +195,24 @@ final class SmokeTests: XCTestCase {
         while Date() < deadline {
             log = (try await evaluate("return document.querySelector('[data-testid=track-log]')?.innerText ?? ''") as? String) ?? ""
             if log.contains("playing via") { break }
-            if log.contains("load failed") || log.contains("stopped:") { break }
+            if log.contains("load failed") || log.contains("stopped:") || log.contains("loaded paused") { break }
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
         print("Track log:\n\(log)")
         if log.contains("playing via") {
             XCTAssertTrue(log.contains("HLS AAC direct") || log.contains("file direct"), "expected native iOS audio:\n\(log)")
             XCTAssertFalse(log.contains("autoplay was blocked"), "loaded, but WebKit wouldn't start it:\n\(log)")
+            // A completed load alone doesn't prove the media clock is moving.
+            let open = "document.querySelector('button[aria-label^=\"Open player:\"]')"
+            try await waitFor("!!\(open)", timeout: 10)
+            _ = try await evaluate("\(open).click(); return true")
+            let slider = "document.querySelector('[aria-label=\"Playback position\"]')"
+            try await waitFor("!!\(slider)?.hasAttribute('aria-valuenow')", timeout: 10)
+            let position = "Number(\(slider)?.getAttribute('aria-valuenow'))"
+            let start = try await evaluate("return \(position)") as? Double ?? -1
+            XCTAssertGreaterThanOrEqual(start, 0)
+            try await waitFor("\(position) >= \(start + 2)", timeout: 15)
+            _ = try await evaluate("document.querySelector('button[aria-label=\"Pause\"]')?.click(); return true")
             return
         }
         // Only the bot check is about this machine; any other refusal is a finding.

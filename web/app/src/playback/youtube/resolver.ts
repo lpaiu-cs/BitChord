@@ -1,7 +1,9 @@
 import type { ApiResponse, Innertube, YT } from 'youtubei.js/web';
 import { config } from '@/config';
+import { connection } from '@/lib/connection';
 import { trackLog } from '../trackLog';
 import { botguard } from './botguard';
+import { iosAudioPlaylist } from './iosAudio';
 
 /**
  * Which identity asks YouTube for a track, in order (prompt §5.2 step 5,
@@ -74,6 +76,8 @@ export interface ResolvedPlayer {
   signed: boolean;
   /** Asked for ahead of time (resolveAhead), possibly from another network. */
   prefetched?: boolean;
+  /** Only the audio URL from this exact response, never the audio itself. */
+  preparedAudio?: { controller: AbortController; playlist: Promise<string | null> };
 }
 
 // ---- Verdicts and exclusions ----------------------------------------------------
@@ -220,7 +224,14 @@ function permanentReason(status: string | undefined, reason: string | undefined,
 }
 
 /** A player response asked for ahead of time, and when. */
-let ahead: { videoId: string; at: number; answer: Promise<ResolvedPlayer> } | null = null;
+interface Ahead {
+  videoId: string;
+  at: number;
+  answer: Promise<ResolvedPlayer>;
+  preparedAudio?: ResolvedPlayer['preparedAudio'];
+}
+
+let ahead: Ahead | null = null;
 /** Well inside the stream URLs' own lifetime (six hours). */
 const AHEAD_TTL_MS = 30 * 60_000;
 
@@ -228,30 +239,41 @@ const AHEAD_TTL_MS = 30 * 60_000;
  * Asks for [videoId]'s player response now, for the next resolvePlayer of
  * it to take. The iOS app does this for the track after the playing one:
  * between two tracks in the background it has seconds before iOS suspends
- * it, and this is one network round trip fewer in them.
+ * it. On an unmetered link, look up the audio URL too, saving a second
+ * round trip. Neither request starts a media download.
  */
-export function resolveAhead(yt: Innertube, videoId: string): void {
+export function resolveAhead(yt: Innertube, videoId: string, prepareHls = false): void {
   if (ahead?.videoId === videoId && Date.now() - ahead.at < AHEAD_TTL_MS) return;
-  ahead = null;
+  forgetAhead();
   const answer = resolvePlayer(yt, videoId);
-  const asked = { videoId, at: Date.now(), answer };
-  // Hand a completed check to the player once, just like an in-flight one.
-  // Repeated queue updates must not silently retry it. A manual retry after
-  // the player shows the check makes a fresh request.
-  answer.catch((error: unknown) => {
+  const asked: Ahead = { videoId, at: Date.now(), answer };
+  ahead = asked;
+  answer.then(({ info }) => {
+    // Only the next track, only while still queued. If playback already
+    // took the pending answer, it will request the playlist itself.
+    const master = info.streaming_data?.hls_manifest_url;
+    if (ahead !== asked || !prepareHls || !master) return;
+    const controller = new AbortController();
+    const playlist = iosAudioPlaylist(master, controller);
+    asked.preparedAudio = { controller, playlist };
+    // Keep a refusal on this promise for the player to surface once. A
+    // discarded queue entry must not produce an unhandled rejection.
+    void playlist.catch(() => {});
+  }, (error: unknown) => {
+    // A check is handed to the player once. Queue edits must not retry it.
     if (ahead === asked && !(error instanceof VerificationRequiredError)) ahead = null;
   });
-  ahead = asked;
 }
 
 /** Drops the answer asked for ahead: its stream URLs are bound to the address it was asked from. */
 export function forgetAhead(): void {
+  ahead?.preparedAudio?.controller.abort();
   ahead = null;
 }
 
 if (config.ios && typeof window !== 'undefined') {
   // The app's NetworkWatch reports a new path as the connection's `change` (web/ios-bridge/src/page.ts).
-  (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener('change', forgetAhead);
+  connection()?.addEventListener('change', forgetAhead);
   addEventListener('online', forgetAhead);
 }
 
@@ -271,18 +293,17 @@ export async function resolvePlayer(
 ): Promise<ResolvedPlayer> {
   const known = knownVerdict(videoId, signed);
   if (known) throw new UnplayableError(known.reason, known.ageGated);
+  if (ahead && Date.now() - ahead.at >= AHEAD_TTL_MS) forgetAhead();
   if (!signed && skip.size === 0 && ahead?.videoId === videoId) {
     const taken = ahead;
     ahead = null;
-    if (Date.now() - taken.at < AHEAD_TTL_MS) {
-      try {
-        const resolved = await taken.answer;
-        trackLog.d(`${resolved.client} answered ahead of time`, videoId);
-        return { ...resolved, prefetched: true };
-      } catch (error) {
-        if (error instanceof VerificationRequiredError) throw error;
-        // Asked again below, as if it never had been.
-      }
+    try {
+      const resolved = await taken.answer;
+      trackLog.d(`${resolved.client} answered ahead of time`, videoId);
+      return { ...resolved, prefetched: true, preparedAudio: taken.preparedAudio };
+    } catch (error) {
+      if (error instanceof VerificationRequiredError) throw error;
+      // Asked again below, as if it never had been.
     }
   }
 

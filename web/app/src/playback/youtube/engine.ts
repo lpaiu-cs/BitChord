@@ -1,4 +1,5 @@
 import { collectGarbage } from '@/lib/gc';
+import { metered } from '@/lib/connection';
 import { SabrStreamingAdapter } from 'googlevideo/sabr-streaming-adapter';
 import { buildSabrFormat } from 'googlevideo/utils';
 import shaka from 'shaka-player/dist/shaka-player.compiled';
@@ -33,6 +34,7 @@ import {
   CLIENT_ATTEMPTS,
   usesWebPo,
   excludeClient,
+  forgetAhead,
   playerRequest,
   resolveAhead,
   resolvePlayer,
@@ -74,6 +76,13 @@ export interface StreamStats {
   bitDepth?: number | null;
   /** "direct" (googlevideo URLs, by range), "SABR", or an addon's own stream. */
   mode: 'direct' | 'SABR' | 'addon';
+}
+
+interface SelectedAudio {
+  label: string;
+  stats: Omit<StreamStats, 'mode'>;
+  /** WebKit can already be playing while Shaka finishes loading native tracks. */
+  earlyPlay?: Promise<void>;
 }
 
 /** What the queue knows about a track: enough to find it on an addon. */
@@ -230,7 +239,9 @@ export class YouTubeEngine {
         },
       },
     });
-    await player.attach(this.audio);
+    // iOS uses native src= for both HLS and AAC. Attaching a MediaSource
+    // first starts an extra load only for Shaka to tear it down again.
+    await player.attach(this.audio, !config.ios);
     // Addon media goes through the desktop app (addons/media.ts); YouTube's never does.
     player.getNetworkingEngine()?.registerRequestFilter((_type, request) => {
       if (this.proxyMedia) request.uris = request.uris.map(proxied);
@@ -245,10 +256,11 @@ export class YouTubeEngine {
    * next (resolver.resolveAhead). Anonymous only; a signed-in or addon track
    * asks when it starts, as before.
    */
-  async prepare(videoId: string): Promise<void> {
-    if (!config.ios || isAddonKey(videoId) || premiumRouteActive() || this.verificationFor === videoId) return;
+  async prepare(videoId: string | null): Promise<void> {
+    if (!config.ios) return;
+    if (!videoId || isAddonKey(videoId) || premiumRouteActive() || this.verificationFor === videoId) return forgetAhead();
     this.yt ??= await getInnertube();
-    resolveAhead(this.yt, videoId);
+    resolveAhead(this.yt, videoId, !metered() && !!this.audio.canPlayType(HLS_MIME));
   }
 
   /** Pays the cold costs before the first tap (InnerTubeXResolver.warm): the session, the player script, BotGuard. */
@@ -359,6 +371,13 @@ export class YouTubeEngine {
           if (fromAddon) return fromAddon;
           addonFailed = true;
         }
+        // Native playback can begin before the HLS load promise resolves.
+        // Measure the element's event, excluding any later caption setup.
+        let playingAt: number | undefined;
+        const markPlaying = () => {
+          if (this.current?.videoId === videoId && generation === this.generation) playingAt ??= performance.now();
+        };
+        if (config.ios) this.audio.addEventListener('playing', markPlaying);
         try {
           const track = await this.startStream(player, resolved, startSec, autoplay, generation);
           this.checkCurrent(generation);
@@ -366,10 +385,12 @@ export class YouTubeEngine {
           if (config.ios) {
             this.stopWatchingBuffer = watchIosBuffering(this.audio, () => this.recoverPlainFile('Audio stopped advancing'));
           }
-          trackLog.i(
-            `playing via ${track.client}, ${track.format}, first audio after ${Math.round(performance.now() - started)}ms`,
-            videoId,
-          );
+          const elapsed = Math.round((playingAt ?? performance.now()) - started);
+          if (config.ios && playingAt === undefined && this.audio.paused) {
+            trackLog.i(`loaded paused via ${track.client}, ${track.format} after ${elapsed}ms`, videoId);
+          } else {
+            trackLog.i(`playing via ${track.client}, ${track.format}, first audio after ${elapsed}ms`, videoId);
+          }
           if (meta && config.desktop && !isVideo) {
             this.onYouTube = { videoId, meta, kbps: track.stream.bitrateKbps };
             // Started on less than an addon may have: the second look, with the lookup still running handed over.
@@ -385,7 +406,7 @@ export class YouTubeEngine {
             this.current = null;
             this.direct = null;
             this.audio.pause();
-            await player.unload();
+            await player.unload(false);
             this.checkCurrent(generation);
             if (error instanceof MediaAccessError) throw error;
           }
@@ -409,6 +430,8 @@ export class YouTubeEngine {
             leavePremiumRoute(describe(error));
             attempt = -1;
           }
+        } finally {
+          if (config.ios) this.audio.removeEventListener('playing', markPlaying);
         }
       }
       throw lastError instanceof Error ? lastError : new Error('No YouTube client could stream this track');
@@ -789,7 +812,7 @@ export class YouTubeEngine {
     generation: number,
   ): Promise<LoadedTrack> {
     const { videoId, client, info, signed } = resolved;
-    await player.unload();
+    await player.unload(!config.ios);
     this.checkCurrent(generation);
     this.adapter?.dispose();
     this.adapter = null;
@@ -800,11 +823,11 @@ export class YouTubeEngine {
 
     const direct = hasDirectAudio(info) || (config.ios && !!info.streaming_data?.hls_manifest_url);
     const mode = direct ? 'direct' : 'SABR';
-    let selected: { label: string; stats: Omit<StreamStats, 'mode'> };
+    let selected: SelectedAudio;
     if (config.ios) {
       // Use native audio in both cases so the lock screen keeps working.
       if (!direct) throw new Error(`${client} offers SABR only, which needs Media Source Extensions`);
-      selected = await this.loadIosAudio(player, resolved, startSec, generation);
+      selected = await this.loadIosAudio(player, resolved, startSec, generation, autoplay);
     } else {
       const manifest = direct ? await this.directManifest(resolved) : await this.sabrManifest(player, resolved);
       this.checkCurrent(generation);
@@ -818,13 +841,19 @@ export class YouTubeEngine {
     if (direct) this.direct = resolved;
 
     if (autoplay) {
-      const playing = this.audio.play();
+      const playing = selected.earlyPlay ?? this.audio.play();
       await (config.ios ? startup(playing, 'audio playback') : playing).catch((error: unknown) => {
         // Autoplay without a gesture is refused; the track is loaded and the
         // play button will start it.
         if (error instanceof DOMException && error.name === 'NotAllowedError') {
           trackLog.w('autoplay was blocked by the browser; waiting for a tap', videoId);
           autoplay = false;
+        } else if (selected.earlyPlay && error instanceof DOMException && error.name === 'AbortError' && !this.audio.error) {
+          // A pause cancels the first play(). By the time Shaka completes,
+          // the listener may have started the element again. Follow its
+          // current state and wait for data below without issuing a third play.
+          this.checkCurrent(generation);
+          autoplay = !this.audio.paused;
         } else throw error;
       });
       this.checkCurrent(generation);
@@ -885,20 +914,50 @@ export class YouTubeEngine {
    * when a response has no usable audio-only HLS playlist. */
   private async loadIosAudio(
     player: shaka.Player,
-    { videoId, client, info, yt }: ResolvedPlayer,
+    { videoId, client, info, yt, preparedAudio }: ResolvedPlayer,
     startSec: number,
     generation: number,
-  ): Promise<{ label: string; stats: Omit<StreamStats, 'mode'> }> {
+    autoplay: boolean,
+  ): Promise<SelectedAudio> {
     const master = info.streaming_data?.hls_manifest_url;
     if (master && this.audio.canPlayType(HLS_MIME)) {
-      const controller = (this.trackAbort = new AbortController());
-      const playlist = await timed('audio playlist', videoId, () => iosAudioPlaylist(master, controller));
+      const playlist = await timed('audio playlist', videoId, async () => {
+        if (preparedAudio) {
+          this.trackAbort = preparedAudio.controller;
+          const url = await preparedAudio.playlist;
+          this.checkCurrent(generation);
+          if (url) return url;
+          // A speculative fetch can time out even after Play has taken it.
+          // Give the foreground request its own signal. Access errors above
+          // are thrown, so they never trigger this retry or the file path.
+        }
+        this.trackAbort = new AbortController();
+        return iosAudioPlaylist(master, this.trackAbort);
+      });
       this.checkCurrent(generation);
       if (playlist) {
-        await timed(`${client} HLS load`, videoId, () => startup(player.load(playlist, startSec, HLS_MIME), 'HLS metadata'));
+        // Shaka waits at least 500 ms after metadata for native HLS captions.
+        // For audio from the beginning, let WebKit buffer and play during
+        // that wait. A resume must let Shaka seek first. Never play the old
+        // source or a song that has since been replaced.
+        let earlyPlay: Promise<void> | undefined;
+        const start = () => {
+          if (generation !== this.generation || this.audio.src !== playlist || earlyPlay) return;
+          earlyPlay = this.audio.play();
+          // Observe an early rejection until startStream awaits the same
+          // promise, including the browser's normal NotAllowedError handling.
+          void earlyPlay.catch(() => {});
+        };
+        if (autoplay && startSec === 0) this.audio.addEventListener('loadstart', start);
+        try {
+          await timed(`${client} HLS load`, videoId, () => startup(player.load(playlist, startSec, HLS_MIME), 'HLS metadata'));
+        } finally {
+          this.audio.removeEventListener('loadstart', start);
+        }
         this.checkCurrent(generation);
         return {
           label: 'HLS AAC',
+          earlyPlay,
           stats: { codec: 'AAC', itag: null, bitrateKbps: null, sampleRateHz: null, channels: null },
         };
       }
@@ -1168,7 +1227,7 @@ export class YouTubeEngine {
     this.current = null;
     this.direct = null;
     this.addonPlaying = null;
-    await this.player?.unload();
+    await this.player?.unload(!config.ios);
     this.adapter?.dispose();
     this.adapter = null;
     collectGarbage();

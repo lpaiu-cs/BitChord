@@ -4,10 +4,12 @@ import { startPartySync } from '@/party/partySync';
 import { useDiscordPresence } from '@/playback/discordPresence';
 import { startHistoryReporting } from '@/playback/historyReporting';
 import { startLivePresence } from '@/playback/livePresence';
+import { getInnertube } from '@/playback/youtube/innertube';
 import { Outlet } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { config } from '@/config';
 import { useExtension } from '@/extension/useExtension';
+import { metered } from '@/lib/connection';
 import { isMobileBrowser } from '@/lib/platform';
 import { useUi } from '@/state/ui';
 import { startConfigSync } from '@/desktopConfigSync';
@@ -64,6 +66,23 @@ export function AppShell() {
   // Desktop app: persist & restore last played track + timestamp (local or YouTube account).
   useDesktopPlaybackSync();
   useIosPlaybackSync();
+  useEffect(() => {
+    if (!config.ios) return;
+    // Pay the one-time session and bundled player import while browsing.
+    // Creating decks here would hide a restored position. No track is
+    // requested, no media element created, and Play can retry a failed warm-up.
+    const warm = () => {
+      if (document.hidden) return;
+      if (navigator.onLine && !metered()) void getInnertube().catch(() => {});
+      void import('@/playback/youtube/engine').catch(() => {});
+    };
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(warm, { timeout: 1_000 });
+      return () => cancelIdleCallback(id);
+    }
+    const timer = setTimeout(warm, 350);
+    return () => clearTimeout(timer);
+  }, []);
   const extension = useExtension();
   const bannerDismissed = useUi((s) => s.installBannerDismissed);
   const dismissBanner = useUi((s) => s.dismissInstallBanner);
