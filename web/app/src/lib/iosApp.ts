@@ -38,7 +38,12 @@ export function holdAcrossGaps(audio: HTMLMediaElement, { inFront, knownSec }: {
   const hold = () => {
     if (inFront()) app.hold(HOLD_SEC);
   };
-  for (const event of ['ended', 'stalled', 'waiting', 'error', 'emptied', 'loadstart'] as const) audio.addEventListener(event, hold);
+  for (const event of ['ended', 'waiting', 'error', 'emptied', 'loadstart'] as const) audio.addEventListener(event, hold);
+  // HLS reports stalled when downloads stop even with minutes queued.
+  // Don't spend limited background time while audio is still playable.
+  audio.addEventListener('stalled', () => {
+    if (!audio.paused && audio.readyState < audio.HAVE_FUTURE_DATA) hold();
+  });
   let heldAhead = false;
   audio.addEventListener('timeupdate', () => {
     const duration = playbackDuration(audio.duration, knownSec());

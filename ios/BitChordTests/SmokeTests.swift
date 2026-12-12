@@ -188,7 +188,18 @@ final class SmokeTests: XCTestCase {
         controller.webView.load(URLRequest(url: URL(string: "bitchord://app/debug")!))
         try await waitFor("location.pathname === '/debug' && document.readyState === 'complete'", timeout: 60)
         try await waitFor("!!document.querySelector('[data-testid=track-log]') && !!document.querySelector('li button code')", timeout: 30)
-        _ = try await evaluate("document.querySelector('li button code').closest('button').click(); return true")
+        // The deck's audio element isn't in the DOM. Capture it for this
+        // test only, leaving the actual WebKit play call intact.
+        _ = try await evaluate("""
+            const play = HTMLAudioElement.prototype.play;
+            HTMLAudioElement.prototype.play = function () {
+              delete HTMLAudioElement.prototype.play;
+              window.testAudio = this;
+              return play.call(this);
+            };
+            document.querySelector('li button code').closest('button').click();
+            return true;
+            """)
 
         let deadline = Date().addingTimeInterval(90)
         var log = ""
@@ -212,6 +223,20 @@ final class SmokeTests: XCTestCase {
             let start = try await evaluate("return \(position)") as? Double ?? -1
             XCTAssertGreaterThanOrEqual(start, 0)
             try await waitFor("\(position) >= \(start + 2)", timeout: 15)
+            // A transient empty range must not freeze native playback until
+            // the next JS callback. iOS can suspend the page before then.
+            let rate = try await evaluate("""
+                const audio = window.testAudio;
+                Object.defineProperty(audio, 'buffered', { configurable: true, value: { length: 0 } });
+                try {
+                  audio.dispatchEvent(new Event('progress'));
+                  return audio.playbackRate;
+                } finally {
+                  delete audio.buffered;
+                  delete window.testAudio;
+                }
+                """) as? Double
+            XCTAssertEqual(rate, 1, "A buffer update must leave iOS in control of the playback clock")
             _ = try await evaluate("document.querySelector('button[aria-label=\"Pause\"]')?.click(); return true")
             return
         }
