@@ -1143,14 +1143,21 @@ function planNext(auto: boolean): NextPlan | null {
   return null;
 }
 
+// Internal source upgrades also bump loadToken. Only a change of queue
+// entry supersedes a pending skip, even if we return to that entry later.
+let selectionVersion = 0;
+usePlayer.subscribe((s, prev) => {
+  if (s.queue[s.index]?.entryId !== prev.queue[prev.index]?.entryId) selectionVersion++;
+});
+
 async function advance(auto: boolean, autoplay = true): Promise<void> {
   let plan = planNext(auto);
   if (!plan && usePlayer.getState().autoplay) {
-    const token = loadToken;
+    const selection = selectionVersion;
     await refillAutoplay(true);
     // A different selection (or another Next sharing this response) won.
     // Still replan for manual additions that didn't change the playing song.
-    if (token !== loadToken) return;
+    if (selection !== selectionVersion) return;
     plan = planNext(auto);
   }
   if (!plan) {

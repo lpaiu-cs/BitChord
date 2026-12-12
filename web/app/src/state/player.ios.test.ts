@@ -135,6 +135,28 @@ it('advances once when Next is pressed twice during the same refill', async () =
   expect(player().queue[player().index]?.track.videoId).toBe('one');
 });
 
+it('still advances if the player reloads the same entry while waiting', async () => {
+  restoreSecondTrack(42);
+  usePlayer.setState({ autoplay: true, repeat: 'off' });
+  const entry = player().queue[1]!;
+  radio.mockResolvedValueOnce({ candidates: [{ track: song('next'), isVideo: false }], seedIsVideo: false });
+  player().next();
+  // Resume loads audio for this entry, just as a source swap starts a new load.
+  player().togglePlay();
+  expect(player().queue[player().index]?.entryId).toBe(entry.entryId);
+  await vi.waitFor(() => expect(player().queue[player().index]?.track.videoId).toBe('next'));
+});
+
+it('does not revive a pending Next after moving away and returning to the same entry', async () => {
+  const respond = await pendingNext('return');
+  const original = player().queue[0]!;
+  usePlayer.setState({ queue: [asEntry(song('other'), 'context', album), original], index: 1 });
+  player().jumpTo(0);
+  player().jumpTo(1);
+  await respond();
+  expect(player().queue[player().index]?.entryId).toBe(original.entryId);
+});
+
 it('gets the new selection its own recommendations when Next overlaps a previous refill', async () => {
   const respond = await pendingNext('old');
   radio.mockResolvedValueOnce({ candidates: [{ track: song('new-radio'), isVideo: false }], seedIsVideo: false });
