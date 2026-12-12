@@ -49,6 +49,29 @@ it('pops one history entry from the left edge, even after native scrolling takes
   expect(navigate).toHaveBeenCalledExactlyOnceWith(-1);
 });
 
+it('only goes forward from the right edge with a visible page and forward history', () => {
+  const right = window.innerWidth - 4;
+  vi.stubGlobal('history', { state: { idx: 2 }, length: 3 });
+  swipe(right, right - 240);
+  vi.stubGlobal('history', { state: { idx: 1 }, length: 3 });
+  ui.fullScreen = true;
+  swipe(right, right - 240);
+  ui.fullScreen = false;
+  expect(navigate).not.toHaveBeenCalled();
+  swipe(right, right - 240);
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+it('protects the page under the track menu while keeping back available after dismissal', () => {
+  const menu = host.appendChild(document.createElement('div'));
+  menu.setAttribute('role', 'menu');
+  swipe();
+  expect(navigate).not.toHaveBeenCalled();
+  menu.remove();
+  swipe();
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(-1);
+});
+
 it('dismisses only the top layer and never navigates the hidden page', () => {
   ui.drawerOpen = true;
   swipe();
