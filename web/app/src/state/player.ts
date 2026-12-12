@@ -95,7 +95,7 @@ interface PlayerState extends Settings {
   nowPlaying: NowPlaying | null;
   status: PlayerStatus;
   error: string | null;
-  /** Bumped whenever the audio element in front changes (crossfade swaps them). */
+  /** Bumped when the front element changes or a paused seek needs a refresh. */
   deck: number;
   /** Monotonic counters bumped by previous()/next() so UI skip icons animate on keyboard/thumbar skips too. */
   prevPulse: number;
@@ -864,8 +864,9 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   previous() {
     set((s) => ({ prevPulse: s.prevPulse + 1 }));
     const { index, queue, repeat } = get();
-    const audio = getAudio();
-    if (audio && audio.currentTime > BACK_RESTARTS_AFTER_SEC) return get().seek(0);
+    // On iOS a restored song has a position before it has an audio element.
+    const sec = config.ios ? getShownPlayhead()?.sec : getAudio()?.currentTime;
+    if ((sec ?? 0) > BACK_RESTARTS_AFTER_SEC) return get().seek(0);
     if (index > 0) void startAt(index - 1);
     else if (repeat === 'all' && queue.length > 1) void startAt(queue.length - 1);
     else return get().seek(0);
@@ -917,6 +918,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     cancelCrossfade();
     const duration = playbackDuration(audio.duration, nowPlaying?.durationSec ?? 0);
     audio.currentTime = Math.max(0, Math.min(seconds, duration || seconds));
+    if (config.ios && get().status === 'paused') set((s) => ({ deck: s.deck + 1 }));
     updatePositionState();
     intent();
   },
@@ -1144,7 +1146,11 @@ function planNext(auto: boolean): NextPlan | null {
 async function advance(auto: boolean, autoplay = true): Promise<void> {
   let plan = planNext(auto);
   if (!plan && usePlayer.getState().autoplay) {
+    const token = loadToken;
     await refillAutoplay(true);
+    // A different selection (or another Next sharing this response) won.
+    // Still replan for manual additions that didn't change the playing song.
+    if (token !== loadToken) return;
     plan = planNext(auto);
   }
   if (!plan) {
@@ -1224,7 +1230,7 @@ function warmNextAddonSearch() {
 const MAX_QUEUED_AUTOPLAY = 10;
 /** How many songs "Start radio" queues (the phone's radio page). */
 const RADIO_LENGTH = 25;
-let refilling: Promise<void> | null = null;
+let refilling: { entryId: string; promise: Promise<void> } | null = null;
 /** The track the last top-up was seeded from, so one track isn't asked about twice. */
 let autoplaySeed: string | null = null;
 /** Seeds that gave nothing new, so the same empty radio isn't asked for again. */
@@ -1243,7 +1249,8 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   const needed = MAX_QUEUED_AUTOPLAY - queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
   if (needed <= 0) return Promise.resolve();
   // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
-  const playing = queue[index]?.track;
+  const entry = queue[index];
+  const playing = entry?.track;
   // An addon's row (src:…) has no YouTube radio: the latest YouTube track before it seeds instead.
   const seedable = (id: string) => !exhaustedSeeds.has(id) && !id.startsWith('src:');
   let seed = playing;
@@ -1253,14 +1260,30 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
       .reverse()
       .find((e) => seedable(e.track.videoId))?.track;
   }
-  if (!playing || !seed || exhaustedSeeds.has(seed.videoId)) return Promise.resolve();
+  if (!entry || !seed || exhaustedSeeds.has(seed.videoId)) return Promise.resolve();
+  const stillCurrent = () => {
+    const state = usePlayer.getState();
+    const current = state.queue[state.index];
+    return current?.entryId === entry.entryId && current.track.videoId === entry.track.videoId;
+  };
+  if (refilling) {
+    if (refilling.entryId === entry.entryId) return refilling.promise;
+    // Serialize requests, but don't count an old entry's response as this one's refill.
+    return refilling.promise.then(() => {
+      if (stillCurrent()) return refillAutoplay(force, anySeed);
+    });
+  }
   if (!force && autoplaySeed === seed.videoId) return Promise.resolve();
   autoplaySeed = seed.videoId;
-  refilling ??= (async () => {
+  const promise = (async () => {
     try {
       const { fetchRadio } = await import('@/data/music/api');
       const { candidates, seedIsVideo } = await fetchRadio(seed.videoId);
       const current = usePlayer.getState();
+      if (!stillCurrent() || !current.autoplay || current.repeat !== 'off') {
+        autoplaySeed = null;
+        return;
+      }
       const extra = extendStation(
         current.queue.map((e) => e.track),
         candidates,
@@ -1273,11 +1296,6 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
         return;
       }
       const source: QueueSource = { title: `${seed.title} Radio`, type: 'radio', id: `RDAMVM${seed.videoId}` };
-      // Still on the same track? One that moved on gets its own top-up.
-      if (current.queue[current.index]?.track.videoId !== playing.videoId || !current.autoplay) {
-        autoplaySeed = null;
-        return;
-      }
       usePlayer.setState({ queue: [...current.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))] });
       trackLog.i(`AutoPlay added ${extra.length} tracks from ${seed.title}'s radio`, seed.videoId);
     } catch (error) {
@@ -1287,7 +1305,8 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
       refilling = null;
     }
   })();
-  return refilling;
+  refilling = { entryId: entry.entryId, promise };
+  return promise;
 }
 
 /** How often an empty AutoPlay is asked for again while a track plays. */
