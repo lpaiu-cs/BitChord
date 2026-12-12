@@ -315,6 +315,29 @@ final class SmokeTests: XCTestCase {
 /// The app's own helpers, without the page.
 @MainActor
 final class HelperTests: XCTestCase {
+    func testBackgroundHoldDoesNotRestartAfterExpiryInTheSameGap() {
+        let hold = BackgroundHold()
+        defer { hold.release() }
+        hold.hold(seconds: 25, remaining: 30)
+        let first = hold.task
+        XCTAssertNotEqual(first, .invalid)
+        hold.hold(seconds: 25, remaining: 20)
+        XCTAssertEqual(hold.task, first)
+        hold.expire()
+        hold.hold(seconds: 25, remaining: 30)
+        XCTAssertEqual(hold.task, .invalid)
+
+        hold.release()
+        hold.hold(seconds: 25, remaining: 2)
+        XCTAssertEqual(hold.task, .invalid)
+        hold.hold(seconds: 25, remaining: 30)
+        XCTAssertEqual(hold.task, .invalid)
+
+        hold.release()
+        hold.hold(seconds: 25, remaining: 30)
+        XCTAssertNotEqual(hold.task, .invalid)
+    }
+
     func testDownloadNamesStaySafe() {
         XCTAssertEqual(WebViewController.fileName(from: "Artist - Song.m4a"), "Artist - Song.m4a")
         XCTAssertEqual(WebViewController.fileName(from: "a/b:c.m4a"), "a-b-c.m4a")

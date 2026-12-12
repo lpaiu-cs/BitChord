@@ -1,34 +1,51 @@
 import UIKit
 
-/// Keeps the app running for a moment between two songs while it's in the
-/// background. iOS suspends an app once its audio stops, and the page that
-/// would start the next track goes with it; a background task gives it the
-/// few seconds that takes. The page asks for it (`window.bitchordIOS.hold`)
-/// when a track ends or fails, and lets go once audio is playing again.
+/// Gives the page a short chance to start the next song or replace a
+/// stalled stream. All requests in one playback gap share the same task.
 @MainActor
 final class BackgroundHold {
-    private var task: UIBackgroundTaskIdentifier = .invalid
+    private(set) var task: UIBackgroundTaskIdentifier = .invalid
     private var timer: Timer?
+    private var expired = false
 
-    func hold(seconds: Double) {
+    func hold(seconds: Double, remaining: TimeInterval? = nil) {
+        guard !expired else { return }
         if task == .invalid {
-            task = UIApplication.shared.beginBackgroundTask(withName: "BitChord next track") { [weak self] in
-                // iOS's time is up. The task has to end before this returns, or
-                // iOS ends the app; the handler is called on the main thread.
-                MainActor.assumeIsolated { self?.release() }
+            task = UIApplication.shared.beginBackgroundTask(withName: "BitChord playback") { [weak self] in
+                MainActor.assumeIsolated { self?.expire() }
+            }
+            guard task != .invalid else { return }
+            // WebKit shares this budget. UIKit can already have called the
+            // expiration handlers with a few seconds left on the clock.
+            // Check after acquiring: before a new grant the estimate can be 0.
+            // This safety margin never replaces the expiration handler.
+            if (remaining ?? UIApplication.shared.backgroundTimeRemaining) <= 5 {
+                expire()
+                return
             }
         }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: min(max(seconds, 1), 60), repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.release() }
+            MainActor.assumeIsolated { self?.expire() }
         }
     }
 
+    func expire() {
+        expired = true
+        endTask()
+    }
+
     func release() {
+        expired = false
+        endTask()
+    }
+
+    private func endTask() {
         timer?.invalidate()
         timer = nil
         guard task != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(task)
+        let identifier = task
         task = .invalid
+        UIApplication.shared.endBackgroundTask(identifier)
     }
 }

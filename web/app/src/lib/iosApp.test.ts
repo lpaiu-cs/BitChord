@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Just what holdAcrossGaps reads of a media element. */
 class FakeElement extends EventTarget {
+  readonly HAVE_FUTURE_DATA = 3;
+  readyState = 4;
   duration = 200;
   currentTime = 0;
   paused = false;
@@ -47,7 +49,7 @@ const watch = (element: FakeElement, inFront = () => true, knownSec = () => 0) =
   holdAcrossGaps(element as unknown as HTMLMediaElement, { inFront, knownSec });
 
 describe('holdAcrossGaps (the iOS app)', () => {
-  it('leaves same-track buffering to iOS and saves background time for the handoff', () => {
+  it('ignores download stalls until playback runs out of data, then asks once per gap', () => {
     const element = new FakeElement();
     watch(element);
     element.at(40);
@@ -55,14 +57,20 @@ describe('holdAcrossGaps (the iOS app)', () => {
     element.dispatchEvent(new Event('waiting'));
     element.at(45);
     expect(app.hold).not.toHaveBeenCalled();
-    element.at(190);
-    expect(app.hold).toHaveBeenCalledOnce();
+    element.readyState = 2;
+    element.dispatchEvent(new Event('waiting'));
+    element.dispatchEvent(new Event('stalled'));
     element.dispatchEvent(new Event('waiting'));
     expect(app.hold).toHaveBeenCalledOnce();
-    element.dispatchEvent(new Event('ended'));
-    expect(app.hold).toHaveBeenCalledTimes(2);
     element.dispatchEvent(new Event('playing'));
     expect(app.release).toHaveBeenCalledOnce();
+    element.dispatchEvent(new Event('waiting'));
+    expect(app.hold).toHaveBeenCalledTimes(2);
+    element.paused = true;
+    element.dispatchEvent(new Event('pause'));
+    element.dispatchEvent(new Event('stalled'));
+    expect(app.release).toHaveBeenCalledTimes(2);
+    expect(app.hold).toHaveBeenCalledTimes(2);
   });
 
   it('asks once, in the last seconds before the end', () => {
