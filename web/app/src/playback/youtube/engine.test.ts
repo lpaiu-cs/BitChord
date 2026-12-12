@@ -184,3 +184,57 @@ it('drops a late audio playlist when the listener selects another track', async 
   expect(session.unload).toHaveBeenCalledTimes(2);
   await engine.stop();
 });
+
+it('refreshes a prefetched response once after a metadata timeout', async () => {
+  const { engine } = nativeAudio();
+  session.loadFile.mockImplementationOnce(() => new Promise(() => {}));
+  vi.useFakeTimers();
+  await engine.prepare('prefetched1');
+  const result = engine.load('prefetched1').catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(await result).toMatchObject({ videoId: 'prefetched1' });
+  expect(session.guest.actions.execute).toHaveBeenCalledTimes(2);
+  expect(session.loadFile).toHaveBeenCalledTimes(2);
+  await engine.stop();
+});
+
+it('keeps the recovery budget and position when the first reload times out', async () => {
+  const { engine, audio } = nativeAudio();
+  vi.useFakeTimers();
+  const recovered = vi.fn();
+  const fatal = vi.fn();
+  engine.onRecovered = recovered;
+  engine.onFatal = fatal;
+  await engine.load('handofftest');
+  Object.defineProperties(audio, { currentTime: { value: 7_300, writable: true }, paused: { value: false } });
+  session.loadFile.mockImplementationOnce(() => new Promise(() => {}));
+  audio.dispatchEvent(new Event('waiting'));
+  await vi.advanceTimersByTimeAsync(12_000 + 15_000 + 1_500 + 100);
+  expect(fatal).not.toHaveBeenCalled();
+  expect(recovered).toHaveBeenCalledOnce();
+  expect(session.loadFile.mock.calls.map((call) => call[1])).toEqual([0, 7300, 7300]);
+  await engine.stop();
+});
+
+it('stops after four timed-out recovery attempts and reports where to retry', async () => {
+  const { engine, audio } = nativeAudio();
+  vi.useFakeTimers();
+  const fatal = vi.fn();
+  engine.onFatal = fatal;
+  await engine.load('fourretries');
+  Object.defineProperties(audio, { currentTime: { value: 7_300, writable: true }, paused: { value: false } });
+  session.loadFile.mockImplementation(() => new Promise(() => {}));
+  audio.dispatchEvent(new Event('waiting'));
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(fatal).toHaveBeenCalledExactlyOnceWith('fourretries', expect.stringContaining('Timed out'), false, 7300);
+  expect(session.loadFile).toHaveBeenCalledTimes(5);
+});
+
+it('respects an explicit denial even for a prefetched response', async () => {
+  const { engine, fetch } = nativeAudio();
+  await engine.prepare('denyrequest');
+  fetch.mockResolvedValueOnce(new Response('', { status: 403 }));
+  await expect(engine.load('denyrequest')).rejects.toThrow('HTTP 403');
+  expect(session.guest.actions.execute).toHaveBeenCalledOnce();
+  expect(session.loadFile).not.toHaveBeenCalled();
+});

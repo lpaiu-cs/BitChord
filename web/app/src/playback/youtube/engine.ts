@@ -387,7 +387,7 @@ export class YouTubeEngine {
             this.audio.pause();
             await player.unload();
             this.checkCurrent(generation);
-            if (error instanceof MediaAccessError || error instanceof StartupTimeout) throw error;
+            if (error instanceof MediaAccessError) throw error;
           }
           lastError = error;
           // A response asked for ahead of time may have gone stale (its URL is
@@ -400,6 +400,7 @@ export class YouTubeEngine {
           // On iOS there is no other client to move to, and a slow network
           // isn't the client's fault: the next play asks it again.
           if (config.ios) {
+            if (error instanceof StartupTimeout) throw error;
             trackLog.w(`Audio file failed: ${describe(error)}`, videoId);
             throw new Error('Couldn’t load the audio. Try again or choose another song.', { cause: error });
           }
@@ -1153,8 +1154,7 @@ export class YouTubeEngine {
       } catch (error) {
         if (error instanceof SupersededError || generation !== this.generation) return;
         failure = error;
-        if (error instanceof UnplayableError || error instanceof VerificationRequiredError ||
-            error instanceof MediaAccessError || error instanceof StartupTimeout) break;
+        if (error instanceof UnplayableError || error instanceof VerificationRequiredError || error instanceof MediaAccessError) break;
         trackLog.w(`fresh URL attempt ${attempt + 1} of ${PLAIN_FILE_RELOAD_PAUSES_MS.length} failed: ${describe(error)}`, videoId);
       }
     }
