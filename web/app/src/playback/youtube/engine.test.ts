@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Track } from '@/data/music/types';
 import { fetchTrackAudio } from '../automix/fetchAudio';
 import { downloadTrack } from '../download';
@@ -11,6 +11,7 @@ const session = vi.hoisted(() => ({
   account: { actions: { execute: vi.fn() }, session: {} },
   signedIn: false,
   loadFile: vi.fn(),
+  unload: vi.fn(),
 }));
 
 vi.mock('@/config', () => ({ config: { ios: true } }));
@@ -33,11 +34,16 @@ vi.mock('shaka-player/dist/shaka-player.compiled', () => ({
       attach() {}
       getNetworkingEngine() { return null; }
       addEventListener() {}
-      unload() {}
+      unload = session.unload;
       load = session.loadFile;
     },
   },
 }));
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -90,4 +96,91 @@ it('uses the signed-in session for an iOS download retry, but not for background
   await downloadTrack(track);
   expect(session.account.actions.execute).toHaveBeenCalledOnce();
   expect(session.guest.actions.execute).toHaveBeenCalledTimes(2);
+});
+
+const master = 'https://manifest.googlevideo.com/master.m3u8';
+const playlist = 'https://manifest.googlevideo.com/audio.m3u8';
+const hls = [
+  '#EXTM3U',
+  '#EXT-X-MEDIA:TYPE=AUDIO,DEFAULT=YES,GROUP-ID="234",URI="' + playlist + '"',
+  '#EXT-X-STREAM-INF:CODECS="avc1.123,mp4a.40.2",AUDIO="234"',
+  'video.m3u8',
+].join('\n');
+
+function nativeAudio() {
+  const audio = document.createElement('audio');
+  // happy-dom does not expose the media readiness constants.
+  vi.stubGlobal('HTMLMediaElement', { HAVE_FUTURE_DATA: 3, HAVE_METADATA: 1 });
+  vi.spyOn(audio, 'canPlayType').mockReturnValue('probably');
+  vi.spyOn(audio, 'play').mockResolvedValue(undefined);
+  Object.defineProperty(audio, 'readyState', { value: HTMLMediaElement.HAVE_FUTURE_DATA });
+  const file = 'https://example.invalid/test.m4a';
+  const decipher = vi.fn(async () => file);
+  session.guest.actions.execute.mockResolvedValue({
+    playability_status: { status: 'OK' }, basic_info: { duration: 45798 },
+    streaming_data: {
+      hls_manifest_url: master,
+      adaptive_formats: [{ itag: 140, has_audio: true, mime_type: 'audio/mp4', url: file, decipher }],
+    },
+  });
+  session.loadFile.mockResolvedValue(undefined);
+  session.unload.mockResolvedValue(undefined);
+  const fetch = vi.fn(async () => new Response(hls));
+  vi.stubGlobal('fetch', fetch);
+  return { engine: new YouTubeEngine(audio), audio, fetch, decipher, file };
+}
+
+it('starts a long mix on native audio-only HLS at the saved position', async () => {
+  const { engine, fetch, decipher } = nativeAudio();
+  const result = await engine.load('longmixtest', { startSec: 40_000 });
+  expect(result.format).toBe('HLS AAC direct');
+  expect(result.durationSec).toBe(45798);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(session.loadFile).toHaveBeenCalledWith(playlist, 40_000, 'application/vnd.apple.mpegurl');
+  expect(decipher).not.toHaveBeenCalled();
+  await engine.stop();
+});
+
+it('uses the plain AAC file if HLS offers no standalone audio', async () => {
+  const { engine, fetch, file } = nativeAudio();
+  fetch.mockResolvedValueOnce(new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4321\nvideo.m3u8'));
+  await engine.load('fileonlymix', { startSec: 123 });
+  expect(session.loadFile).toHaveBeenCalledWith(file, 123, 'audio/mp4');
+  await engine.stop();
+});
+
+it('does not fall through to another stream when the playlist request was denied', async () => {
+  const { engine, fetch, decipher } = nativeAudio();
+  fetch.mockResolvedValueOnce(new Response('', { status: 403 }));
+  await expect(engine.load('accesscheck')).rejects.toThrow('HTTP 403');
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(decipher).not.toHaveBeenCalled();
+  expect(session.loadFile).not.toHaveBeenCalled();
+});
+
+it('clears a stuck play request and lets a later explicit retry start', async () => {
+  const { engine, audio } = nativeAudio();
+  vi.spyOn(audio, 'play').mockImplementationOnce(() => new Promise(() => {}));
+  vi.useFakeTimers();
+  const failed = expect(engine.load('timeouttest')).rejects.toThrow('Timed out waiting for audio playback');
+  await vi.advanceTimersByTimeAsync(16_000);
+  await failed;
+  expect(engine.isLoading).toBe(false);
+  expect(session.unload).toHaveBeenCalledTimes(2);
+  await expect(engine.load('timeouttest', { manualRetry: true })).resolves.toMatchObject({ format: 'HLS AAC direct' });
+  await engine.stop();
+});
+
+it('drops a late audio playlist when the listener selects another track', async () => {
+  const { engine, fetch } = nativeAudio();
+  let resolve!: (response: Response) => void;
+  fetch.mockImplementationOnce(() => new Promise<Response>((r) => { resolve = r; }));
+  const previous = expect(engine.load('oldplaylist')).rejects.toMatchObject({ name: 'SupersededError' });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  await engine.load('newplaylist');
+  resolve(new Response(hls));
+  await previous;
+  expect(session.loadFile).toHaveBeenCalledOnce();
+  expect(session.unload).toHaveBeenCalledTimes(2);
+  await engine.stop();
 });

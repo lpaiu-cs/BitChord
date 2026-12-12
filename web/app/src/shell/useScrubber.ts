@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import { formatDuration } from '@/components/music/links';
 import { config } from '@/config';
 import { playbackDuration } from '@/lib/iosApp';
 import { getAudio, getMixBeat, getPlayhead, usePlayer } from '@/state/player';
 
 export function clock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
-  const s = Math.floor(seconds);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  return formatDuration(Math.floor(seconds));
 }
 
 // ---- The Automix pulse (the phone's MixPulse, ThinSlider.kt) -------------------------------

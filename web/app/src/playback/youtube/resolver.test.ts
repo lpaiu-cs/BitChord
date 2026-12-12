@@ -73,3 +73,11 @@ it.each(['Sign in to confirm your age', 'This video is age-restricted'])('rememb
   expect(unplayableReason(id, true)).toBeNull();
   expect(execute).toHaveBeenCalledTimes(1);
 });
+
+it('does not lock out the only iOS client for ten minutes after an incomplete response', async () => {
+  const execute = vi.fn().mockResolvedValueOnce({ playability_status: { status: 'OK' } }).mockResolvedValueOnce(ok);
+  const yt = { actions: { execute }, session: {} } as unknown as Innertube;
+  await expect(resolvePlayer(yt, id)).rejects.toThrow('no audio stream');
+  await expect(resolvePlayer(yt, id)).resolves.toMatchObject({ videoId: id });
+  expect(execute).toHaveBeenCalledTimes(2);
+});
