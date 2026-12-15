@@ -214,6 +214,9 @@ describe('QueueTimeline', () => {
   it('prunes played hand-queued rows once back in the context', () => {
     expect(playedUserQueueIndices(['context', 'user', 'context'], 2)).toEqual([1]);
     expect(playedUserQueueIndices(['context', 'user', 'context'], 1)).toEqual([]);
+    expect(playedUserQueueIndices(['context', 'user', 'autoplay'], 2)).toEqual([]);
+    expect(playedUserQueueIndices(['context', 'user', 'autoplay'], 2, true)).toEqual([1]);
+    expect(playedUserQueueIndices(['user', 'user', 'autoplay'], 1, true)).toEqual([]);
   });
 
   it('starts a shuffled queue with the pick, then the user queue in order', () => {

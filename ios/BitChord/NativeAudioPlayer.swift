@@ -18,11 +18,32 @@ final class NativeAudioPlayer {
         var sequence = 0
         var reason = ""
         var dropped: [String] = []
+        var priorUserIds: [String] = []
+        var previousEntryId: String?
         var appended: [NativeQueueEntry] = []
-        var played: [String] = []
+        // The page can miss the last song, a manual skip, or a track which
+        // disappears from the queue before the page returns.
+        var played: [NativeQueueEntry] = []
+        var heardSequence: Int?
+        var nextProfile: String?
+        var nextIdentity: NativeStreamResolver.Identity?
+        var nextHasAccount = false
+        // Capture ownership once per actual start. Pause, sync and reattach
+        // must never create another occurrence after a listener deletes it.
+        func rememberPlaying() {
+            guard heardSequence != sequence, let entry = queue?.current else { return }
+            if historyProfile != nextProfile { played.removeAll() }
+            historyProfile = nextProfile
+            heardSequence = sequence
+            if played.last?.id != entry.id { played.append(entry) }
+            if played.count > 100 { played.removeFirst() }
+        }
         var failures: Set<String> = []
         var lookup: Task<Void, Never>?
         var ahead: Preparation?
+        // Revisiting a row or discarding a prefetch must not retry a refusal.
+        // A new explicit load creates a new Track, so a manual retry is possible.
+        var denials: [String: (videoId: String, error: NativeStreamError)] = [:]
         var radio: Task<Void, Never>?
         var radioSeed: String?
         var pendingEndRoute: Int?
@@ -45,7 +66,9 @@ final class NativeAudioPlayer {
         var hasAccount = false
         var identity: NativeStreamResolver.Identity?
         var channelId: String?
-        var preferSigned = false
+        // Earliest sequence known by the connected document. Old commands
+        // from a discarded document must not affect its replacement.
+        var pageStartSequence = 0
         var format = "file"
         var retries: [TimeInterval] = []
         func beginRetry() -> Bool {
@@ -193,11 +216,24 @@ final class NativeAudioPlayer {
         self.center = center
         resolver?.identityDidChange = { [weak self] in
             guard let self else { return }
-            for track in [self.active, self.spare].compactMap({ $0 }) where track.identity != nil {
+            for track in [self.active, self.spare].compactMap({ $0 }) where track.identity != nil || track.nextIdentity != nil || track.signed {
+                track.nextIdentity = nil
+                track.nextProfile = nil
+                track.nextHasAccount = true
+                track.radioSeed = nil
                 self.discardAhead(track)
                 track.rescue?.cancel()
                 track.radio?.cancel()
                 track.radio = nil
+                // An already prepared, paused item won't pass through
+                // selectSource's identity check again on its first Play.
+                if track.signed, !track.started, track.item != nil {
+                    track.unobserve()
+                    track.player.removeAllItems()
+                    track.sourceError = .verification
+                    self.fail(track)
+                    if track === self.spare { self.spare = nil }
+                }
                 self.completePendingEnd(track)
             }
         }
@@ -278,7 +314,6 @@ final class NativeAudioPlayer {
     func pageTerminated() {
         guard let track = active, (track.started || track.queue != nil), !track.videoId.isEmpty else { return resetDecks() }
         spare = nil
-        if detachedID == nil { track.played.removeAll() }
         detachedID = track.id
         trace("webDetached", track)
         updateControls(track)
@@ -293,8 +328,13 @@ final class NativeAudioPlayer {
         data["channelId"] = track.channelId
         data["hasAccount"] = track.hasAccount
         data["historyProfile"] = track.historyProfile
+        data["heardCurrent"] = track.heardSequence == track.sequence
         data["entries"] = track.queue?.entries.map(\.payload)
-        data["playedEntryIds"] = track.played
+        data["playedEntryIds"] = track.played.map(\.id)
+        if !track.played.isEmpty {
+            let live = Set(track.queue?.entries.map(\.id) ?? [])
+            data["playedEntries"] = track.played.filter { !live.contains($0.id) }.map(\.payload)
+        }
         data["repeat"] = track.queue?.mode
         data["autoplay"] = track.queue?.autoplay
         return data
@@ -367,9 +407,11 @@ final class NativeAudioPlayer {
             // History can be disabled or still loading during an auth refresh.
             // The account binding comes from the isolated bridge, never a slot alone.
             track.identity = resolver?.identity(channel: track.channelId, profile: params["playbackProfile"] as? String)
+            track.nextProfile = track.historyProfile
+            track.nextIdentity = track.identity
+            track.nextHasAccount = track.hasAccount
             track.client = params["client"] as? String ?? ""
             track.signed = params["signed"] as? Bool ?? false
-            track.preferSigned = track.signed
             metadata(track, params)
             if active == nil || track.wantsPlay || active?.id == id {
                 active = track
@@ -393,7 +435,8 @@ final class NativeAudioPlayer {
            action != "stop", action != "attach" {
             // Next and pause can be tapped before the transition event
             // reaches the UI. Only a newer pause from that live page wins.
-            guard action == "pause", detachedID == nil, sequence == track.sequence - 1,
+            guard action == "pause", detachedID == nil,
+                  sequence >= track.pageStartSequence, sequence < track.sequence,
                   params["revision"] is Int else { return NSNull() }
         }
         if (action == "play" || action == "pause"), let revision = params["revision"] as? Int {
@@ -406,8 +449,27 @@ final class NativeAudioPlayer {
                   track.entryId.isEmpty || queue.current.id == track.entryId else { return NSNull() }
             track.entryId = queue.current.id
             track.queue = queue
-            if track.state == "playing" { _ = track.queue?.consumePlayedUserEntries() }
-            if let last = track.appended.last, queue.entries.contains(where: { $0.id == last.id }) {
+            if !track.denials.isEmpty {
+                track.denials = track.denials.filter { id, denial in
+                    queue.entries.contains { $0.id == id && $0.videoId == denial.videoId }
+                }
+            }
+            // A live document may miss multiple transitions. Keep removals
+            // until it sends back an order that no longer contains those IDs.
+            if !track.dropped.isEmpty {
+                let live = Set(queue.entries.map(\.id))
+                track.dropped.removeAll { !live.contains($0) }
+            }
+            if track.state == "playing" {
+                let removed = track.queue?.consumePlayedUserEntries() ?? []
+                track.dropped += removed.filter { !track.dropped.contains($0) }
+            }
+            if !queue.allowRadio {
+                track.appended.removeAll()
+                track.radio?.cancel()
+                track.radio = nil
+                track.radioSeed = nil
+            } else if let last = track.appended.last, queue.entries.contains(where: { $0.id == last.id }) {
                 track.appended.removeAll()
             }
             if track.pendingEndRoute != nil && (!queue.allowRadio || queue.upcoming > 0) {
@@ -418,14 +480,51 @@ final class NativeAudioPlayer {
                 refillRadio(track)
             }
         case "next", "previous":
-            if track === active { remote(action, nil) }
+            // Commands already in flight when a route disappears or a
+            // sleep deadline fires must not restart playback on the speaker.
+            guard track === active, detachedID == nil else { return NSNull() }
+            guard (params["routeRevision"] as? Int ?? 0) == routeGeneration else {
+                send(track, "restart")
+                sync()
+                return NSNull()
+            }
+            if !remote(action, nil) { send(track, "restart") }
+        case "heard":
+            guard detachedID == nil, track.heardSequence == track.sequence,
+                  params["entryId"] as? String == track.entryId else { return NSNull() }
+            track.played.removeAll()
+        case "profile":
+            // Only a separately confirmed identity can authorize future
+            // signed lookups. Never rebind a URL renewal to a new account.
+            guard detachedID == nil, let profile = params["profile"] as? String else { return NSNull() }
+            let guest = profile == "anonymous"
+            let identity = guest ? nil : resolver?.currentIdentity
+            if let resolver, !guest, identity?.profile != profile || !resolver.isCurrent(identity) { return NSNull() }
+            guard track.nextProfile != profile || track.nextIdentity != identity else { return NSNull() }
+            track.nextProfile = profile
+            track.nextIdentity = identity
+            track.nextHasAccount = !guest
+            discardAhead(track)
+            track.radio?.cancel()
+            track.radio = nil
+            track.radioSeed = nil
+            completePendingEnd(track)
+            prepareNext(track)
+            refillRadio(track)
         case "attach":
             if track === active, detachedID == id {
+                // Capture any selections made while the page was loading its
+                // playback engine. The reply and handoff share one actor turn.
+                let latest = detachedAudio()
+                track.pageStartSequence = track.sequence
                 detachedID = nil
                 track.played.removeAll()
+                track.dropped.removeAll()
+                track.appended.removeAll()
                 trace("webAttached", track)
                 updateControls(track)
                 sync()
+                return latest as Any? ?? NSNull()
             }
         case "metadata":
             metadata(track, params)
@@ -595,6 +694,7 @@ final class NativeAudioPlayer {
             track.started = true
             track.sourceError = nil
             track.resetBufferWatch()
+            track.rememberPlaying()
             track.dropped += track.queue?.consumePlayedUserEntries() ?? []
             track.failures.removeAll()
             track.resumedPausedState = false
@@ -755,12 +855,20 @@ final class NativeAudioPlayer {
         finish(track)
     }
 
-    private func fail(_ track: Track, message: String? = nil) {
+    private func fail(_ track: Track, message: String? = nil, networkWaitExpired: Bool = false) {
         guard track.state != "error", track.state != "ended" else { return }
+        // The status observer and the end notification can describe the
+        // same failed item. Only the original timer may end an offline wait.
+        if track.awaitingNetwork && !networkAvailable && !networkWaitExpired && message == nil &&
+            track.refusalStatus == nil && (track.sourceError == nil || track.sourceError == .transient) { return }
         track.sample()
         trace("failed", track)
         track.rescue?.cancel()
         track.deadline?.invalidate()
+        // The media host can refuse a URL even after a successful lookup.
+        if let status = track.refusalStatus, !track.entryId.isEmpty {
+            track.denials[track.entryId] = (track.videoId, .refused(status))
+        }
         if message == nil, track.refusalStatus == nil, canResolve(track), track.wantsPlay,
            track === active, track.sourceError == nil || track.sourceError == .transient {
             if !networkAvailable, !track.awaitingNetwork {
@@ -769,9 +877,12 @@ final class NativeAudioPlayer {
                 track.deadline = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self, weak track] timer in
                     MainActor.assumeIsolated {
                         guard let self, let track, track.deadline === timer, track.awaitingNetwork else { return }
-                        self.fail(track)
+                        self.fail(track, networkWaitExpired: true)
                     }
                 }
+                // Failure can precede the player's buffering notification.
+                // Keep the same background task through this silent gap.
+                hold.hold(seconds: 30)
                 send(track, "waiting")
                 return
             }
@@ -810,15 +921,23 @@ final class NativeAudioPlayer {
                                    "entryId": track.entryId, "sequence": track.sequence, "client": track.client,
                                    "signed": track.signed, "title": track.title, "artist": track.artist, "format": track.format]
         data["artwork"] = track.artwork
+        data["routeRevision"] = routeGeneration
         return data
     }
 
     private func send(_ track: Track, _ event: String) {
         var data = snapshot(track)
         data["event"] = event
-        if event == "transition" {
+        // A ready or playing event may be the first update the web process
+        // receives after a skip. Avoid repeating queue data on clock ticks.
+        if event != "time" {
             data["reason"] = track.reason
+            data["tier"] = track.queue?.current.tier
+            data["previousEntryId"] = track.previousEntryId
+            data["priorUserIds"] = track.priorUserIds
             data["dropped"] = track.dropped
+        }
+        if event == "transition" {
             if !track.appended.isEmpty { data["appended"] = track.appended.map(\.payload) }
         }
         if event == "ended" {
@@ -852,8 +971,9 @@ final class NativeAudioPlayer {
         if action == "next" || action == "previous" {
             track.sample()
             trace(action, track)
-            if action == "previous" && (track.position > 10 || track.queue?.previous == nil) && track.queue != nil {
-                guard track.state != "error" else { return false }
+            if action == "previous", track.state != "error", let queue = track.queue,
+               track.position > 10 || queue.previous == nil {
+                send(track, "restart")
                 seek(track, 0)
                 return true
             }
@@ -938,24 +1058,40 @@ extension NativeAudioPlayer {
 
     /// Capture the account choice when starting a request. An explicit refusal
     /// never causes a second lookup under a different identity.
-    private func request(_ videoId: String, for track: Track, delay: Double = 0) -> Task<Source, Error> {
-        let identity = track.identity
-        let signed = track.preferSigned || (videoId == track.videoId && track.signed)
-        let hasAccount = track.hasAccount
-        return Task { [resolve, resolver] in
+    private func request(for track: Track, successor: NativeQueueEntry? = nil, delay: Double = 0) -> Task<Source, Error> {
+        let identity = successor == nil ? track.identity : track.nextIdentity
+        let videoId = successor?.videoId ?? track.videoId
+        let entryId = successor?.id ?? track.entryId
+        if let denial = track.denials[entryId], denial.videoId == videoId {
+            return Task { throw denial.error }
+        }
+        let signed = successor == nil && track.signed
+        let hasAccount = successor == nil ? track.hasAccount : track.nextHasAccount
+        return Task { [weak track, resolve, resolver] in
             if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
             try Task.checkCancellation()
-            if let resolve {
-                let url = try await resolve(videoId, signed)
-                return (NativeStreamSource(url: url, title: "", artist: "", artwork: nil, duration: 0), signed)
-            }
-            guard let resolver else { throw NativeStreamError.unavailable }
             do {
-                let media = try await resolver.resolveSource(videoId: videoId, signed: signed, identity: identity)
-                return (media, signed)
-            } catch NativeStreamError.ageRestricted where !signed && hasAccount && identity != nil {
-                let media = try await resolver.resolveSource(videoId: videoId, signed: true, identity: identity)
-                return (media, true)
+                if let resolve {
+                    let url = try await resolve(videoId, signed)
+                    return (NativeStreamSource(url: url, title: "", artist: "", artwork: nil, duration: 0), signed)
+                }
+                guard let resolver else { throw NativeStreamError.unavailable }
+                do {
+                    let media = try await resolver.resolveSource(videoId: videoId, signed: signed, identity: identity)
+                    return (media, signed)
+                } catch NativeStreamError.ageRestricted where !signed && hasAccount && identity != nil {
+                    let media = try await resolver.resolveSource(videoId: videoId, signed: true, identity: identity)
+                    return (media, true)
+                }
+            } catch let error as NativeStreamError {
+                if !entryId.isEmpty, !Task.isCancelled {
+                    switch error {
+                    case .refused, .botCheck, .verification, .ageRestricted:
+                        track?.denials[entryId] = (videoId, error)
+                    case .transient, .unavailable, .unsupportedFormat: break
+                    }
+                }
+                throw error
             }
         }
     }
@@ -973,7 +1109,7 @@ extension NativeAudioPlayer {
               track.beginRetry() else { return }
         trace("prepareRecovery", track)
         let position = track.position
-        let source = request(track.videoId, for: track)
+        let source = request(for: track)
         track.rescue = Task { [weak self, weak track, makeItem] in
             let result = await withTaskCancellationHandler {
                 await source.result
@@ -1053,7 +1189,12 @@ extension NativeAudioPlayer {
         guard let prepared = track.ahead else { return }
         track.ahead = nil
         prepared.task.cancel()
-        if let item = prepared.item, item !== track.item { track.player.remove(item) }
+        if let item = prepared.item, item !== track.item {
+            if let status = item.refusalStatus {
+                track.denials[prepared.entry.id] = (prepared.entry.videoId, .refused(status))
+            }
+            track.player.remove(item)
+        }
     }
 
     private func prepareNext(_ track: Track) {
@@ -1070,12 +1211,12 @@ extension NativeAudioPlayer {
         // Prepare it closer to the handoff instead.
         guard networkAvailable, !metered, track.duration - track.position <= 1800,
               !track.failures.contains(entry.id) else { return }
-        let prepared = Preparation(entry, task: request(entry.videoId, for: track))
+        let prepared = Preparation(entry, task: request(for: track, successor: entry))
         track.ahead = prepared
         Task { [weak self, weak track] in
             guard let source = try? await prepared.task.value,
                   let self, let track, track.ahead === prepared, track === self.active,
-                  !source.signed || self.resolver?.isCurrent(track.identity) != false,
+                  !source.signed || self.resolver?.isCurrent(track.nextIdentity) != false,
                   let current = track.item, let url = Self.mediaURL(source.media.url.absoluteString) else { return }
             let item = self.makeItem(url)
             if track.player.canInsert(item, after: current) {
@@ -1099,7 +1240,7 @@ extension NativeAudioPlayer {
         track.sourceError = nil
         if track === active && track.wantsPlay { hold.hold(seconds: 25) }
         if delay > 0 { send(track, "waiting") }
-        let pending = prepared?.task ?? request(track.videoId, for: track, delay: delay)
+        let pending = prepared?.task ?? request(for: track, delay: delay)
         track.lookup = Task { [weak self, weak track] in
             let result = await withTaskCancellationHandler {
                 await pending.result
@@ -1153,19 +1294,22 @@ extension NativeAudioPlayer {
         let forward = reason != "previous"
         let automatic = reason == "ended"
         let next = forward ? queue.next(automatic: automatic) : queue.previous
-        guard let next, !track.failures.contains(queue.entries[next].id) else { return false }
-        if automatic && detachedID == track.id {
-            track.played.append(track.entryId)
-            if track.played.count > 100 { track.played.removeFirst() }
-        }
+        guard let next, reason == "previous" || reason == "next" || !track.failures.contains(queue.entries[next].id) else { return false }
         let replay = next == queue.index && automatic && queue.mode == "one"
+        track.previousEntryId = queue.current.id
         if !replay {
-            track.dropped = queue.move(to: next, forward: forward)
+            track.dropped += queue.move(to: next, forward: forward)
             track.queue = queue
-        } else {
-            track.dropped = []
         }
+        // Capture the order before the new page can send edits and before
+        // playing consumes the manual rows that were already heard.
+        track.priorUserIds = queue.entries.prefix(queue.index).compactMap { $0.tier == "user" ? $0.id : nil }
         track.pendingEndRoute = nil
+        // The web history counts consecutive loops of one queue slot
+        // once. Carry its receipt through repeat-one and a one-song list.
+        if track.previousEntryId == queue.current.id, track.heardSequence == track.sequence {
+            track.heardSequence = track.sequence + 1
+        }
         track.sequence += 1
         track.reason = replay ? "repeat" : reason
         track.wantsPlay = true
@@ -1194,7 +1338,11 @@ extension NativeAudioPlayer {
         track.artwork = entry.artwork
         track.knownDuration = entry.duration
         track.started = false
-        track.signed = track.preferSigned
+        track.identity = track.nextIdentity
+        track.hasAccount = track.nextHasAccount
+        track.channelId = track.identity?.channel
+        // A signed retry belongs to one selection, even with duplicate videos.
+        track.signed = false
         let prepared = track.ahead
         let matched = prepared?.entry.id == entry.id && prepared?.entry.videoId == entry.videoId
         if matched { track.ahead = nil }
@@ -1209,9 +1357,9 @@ extension NativeAudioPlayer {
               let queue = track.queue, queue.allowRadio, queue.upcoming <= 2,
               track.radioSeed != track.entryId, track.radio == nil else { return }
         let videoId = track.videoId
+        let identity = track.nextIdentity
+        guard !track.nextHasAccount || resolver == nil || resolver?.isCurrent(identity) == true else { return }
         track.radioSeed = track.entryId
-        let identity = track.identity
-        guard !track.hasAccount || resolver == nil || resolver?.isCurrent(identity) == true else { return }
         track.radio = Task { [weak self, weak track] in
             let rows = (try? await radio(videoId, identity)) ?? []
             guard !Task.isCancelled, let self, let track, track === self.active else { return }

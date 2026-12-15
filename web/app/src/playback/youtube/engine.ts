@@ -257,11 +257,14 @@ export class YouTubeEngine {
     this.native?.publish(queue());
   }
 
-  attachNative(snapshot: DetachedAudio, queue?: LoadOptions['queue']) {
+  attachNative(snapshot: DetachedAudio, queue?: LoadOptions['queue'], hydrate?: (latest: DetachedAudio) => void) {
     this.readQueue = queue;
-    const { videoId, client, signed } = snapshot;
-    this.current = { videoId, client, signed };
-    this.native?.attach(snapshot);
+    const adopt = ({ videoId, client, signed }: DetachedAudio) => { this.current = { videoId, client, signed }; };
+    if (!hydrate) adopt(snapshot);
+    return this.native?.attach(snapshot, hydrate && ((latest) => {
+      adopt(latest);
+      hydrate(latest);
+    }));
   }
 
   private async ensurePlayer(): Promise<shaka.Player> {

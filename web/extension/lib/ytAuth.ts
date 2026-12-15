@@ -38,17 +38,26 @@ interface Prefs {
   /** "Disconnect" sets this false; the Google session itself is left alone. */
   connected: boolean;
   selectedChannelId: string | null;
+  /** On iOS a login slot (e.g. 0:own) can be reassigned to a different profile. */
+  selectedProfileId?: string | null;
 }
 
 const PREFS_KEY = 'yt.prefs';
+let prefsRevision = 0;
 
 async function loadPrefs(): Promise<Prefs> {
   const stored = (await browser.storage.local.get(PREFS_KEY))[PREFS_KEY] as Partial<Prefs> | undefined;
-  return { connected: stored?.connected ?? true, selectedChannelId: stored?.selectedChannelId ?? null };
+  return {
+    connected: stored?.connected ?? true,
+    selectedChannelId: stored?.selectedChannelId ?? null,
+    ...(playback && { selectedProfileId: stored?.selectedProfileId ?? null }),
+  };
 }
 
 async function savePrefs(change: Partial<Prefs>): Promise<void> {
   await browser.storage.local.set({ [PREFS_KEY]: { ...(await loadPrefs()), ...change } });
+  // A concurrent account refresh can still be using the previous choice.
+  if (playback) prefsRevision++;
 }
 
 // ---- Signing --------------------------------------------------------------------
@@ -181,6 +190,8 @@ interface StoredChannel extends YtChannel {
   pageId: string | null;
   /** From the account switcher. Never sent across the bridge. */
   dataSyncId?: string | null;
+  /** Derived once per enumeration, shared by auth reads and signed requests. */
+  profile?: string;
   /** YouTube's own choice for this login, which is the default here too. */
   selectedOnWeb: boolean;
 }
@@ -311,9 +322,15 @@ interface PlaybackSession {
 }
 
 let playback: PlaybackSession | undefined;
+let lastMenuSession: string | undefined;
+// Without a stable profile, the explicit choice only authorizes web
+// requests in this session. Never persist the session nonce.
+let sessionChoice: { session: string; channelId: string } | undefined;
 
 export function setPlaybackSession(hooks: PlaybackSession | undefined): void {
   playback = hooks;
+  lastMenuSession = undefined;
+  sessionChoice = undefined;
   invalidateAccounts();
 }
 
@@ -375,11 +392,21 @@ export function isSessionCookie(cookie: { name: string; domain: string }): boole
   return SESSION_COOKIES.has(cookie.name) && /(^|\.)youtube\.com$/.test(cookie.domain.replace(/^\./, ''));
 }
 
-function chooseChannel({ list, webIndex }: Accounts, selectedId: string | null): StoredChannel | null {
+async function chooseChannel({ list, webIndex, session }: Accounts, prefs: Prefs): Promise<StoredChannel | null> {
   const all = list.flatMap((a) => a.channels);
+  const selected = all.find((c) => c.id === prefs.selectedChannelId);
+  // iOS playback and signed web requests must agree. A missing explicit
+  // selection, a recycled slot or a legacy slot without a verified owner
+  // requires a new choice before either may use that channel.
+  if (playback && prefs.selectedChannelId) {
+    if (!selected) return null;
+    const profile = await profileId(selected);
+    if (profile || prefs.selectedProfileId) return profile === prefs.selectedProfileId ? selected : null;
+    return sessionChoice?.session === session && sessionChoice.channelId === selected.id ? selected : null;
+  }
   const web = list.find((a) => a.authUser === webIndex) ?? list[0];
   return (
-    all.find((c) => c.id === selectedId) ??
+    selected ??
     web?.channels.find((c) => c.selectedOnWeb) ??
     web?.channels[0] ??
     null
@@ -394,11 +421,13 @@ function publicChannel({ id, name, handle, avatarUrl, brand }: StoredChannel): Y
 // slot and editable email. Retain both parts for managed channels. Without
 // an account identifier, keep persistent records unavailable.
 async function profileId(channel: StoredChannel): Promise<string | null> {
+  if (channel.profile) return channel.profile;
   const [account, delegated] = channel.dataSyncId?.split('||').map((part) => part.trim()) ?? [];
   if (!account) return null;
   const bytes = new TextEncoder().encode(JSON.stringify(['bitchord:profile', account, delegated || null, channel.pageId]));
   const hash = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(hash)].map((v) => v.toString(16).padStart(2, '0')).join('');
+  channel.profile = [...new Uint8Array(hash)].map((v) => v.toString(16).padStart(2, '0')).join('');
+  return channel.profile;
 }
 
 export async function authState(refresh = false): Promise<YtAuthState> {
@@ -412,35 +441,37 @@ export async function authState(refresh = false): Promise<YtAuthState> {
 }
 
 async function readAuthState(refresh: boolean): Promise<YtAuthState> {
+  const revision = prefsRevision;
   const prefs = await loadPrefs();
   const browserSignedIn = (await signingSecret()) !== null;
+  if (revision !== prefsRevision) throw new SessionChanged();
   if (!browserSignedIn || !prefs.connected) {
     return { browserSignedIn, connected: prefs.connected, signedIn: false, accounts: [], active: null, problem: null };
   }
   const read = await accounts(refresh);
   const { list } = read;
-  const active = chooseChannel(read, prefs.selectedChannelId);
+  const active = await chooseChannel(read, prefs);
   const profile = active && (await profileId(active));
+  if (revision !== prefsRevision) throw new SessionChanged();
   if (playback) {
     if (read !== cache || !read.session) throw new SessionChanged();
-    // A brand channel from a previous login can be missing. Keep the
-    // switcher available without granting its slot to another account.
-    const selected = !prefs.selectedChannelId || active?.id === prefs.selectedChannelId;
     const confirmed = await playback.confirm({
       session: read.session,
-      channelId: selected && profile && active ? active.id : null,
-      profileId: selected ? profile : null,
+      channelId: profile && active ? active.id : null,
+      profileId: profile,
     });
-    if (read !== cache) throw new SessionChanged();
+    if (read !== cache || revision !== prefsRevision) throw new SessionChanged();
     if (!confirmed) {
       invalidateAccounts();
       throw new SessionChanged();
     }
+    lastMenuSession = read.session;
   }
   return {
     browserSignedIn,
     connected: true,
     signedIn: active !== null,
+    ...(!active && list.length > 0 && { needsChannelSelection: true }),
     problem: active ? null : read.problem,
     accounts: list.map((a) => ({ ...a, channels: a.channels.map(publicChannel) })),
     active: active && { ...publicChannel(active), authUser: active.authUser, profileId: profile },
@@ -449,16 +480,27 @@ async function readAuthState(refresh: boolean): Promise<YtAuthState> {
 
 /** The identity signed requests use right now, or null when they can't be made. */
 export async function activeIdentity(): Promise<Identity | null> {
+  const revision = prefsRevision;
   const prefs = await loadPrefs();
   if (!prefs.connected || (await signingSecret()) === null) return null;
-  const active = chooseChannel(await accounts(false), prefs.selectedChannelId);
+  const read = await accounts(false);
+  const active = await chooseChannel(read, prefs);
+  if (playback && (revision !== prefsRevision || read !== cache)) return null;
   return active && { authUser: active.authUser, pageId: active.pageId };
 }
 
 export async function selectChannel(id: string): Promise<YtAuthState> {
-  const { list } = await accounts(false);
-  if (!list.some((a) => a.channels.some((c) => c.id === id))) throw new Error(`No channel ${id} in this browser`);
-  await savePrefs({ selectedChannelId: id });
+  const offered = lastMenuSession;
+  const read = await accounts(false);
+  // A new login can occupy the same slot while the chooser is still open.
+  // Refresh the menu without treating the tap as consent to switch owners.
+  if (offered && offered !== read.session) return authState();
+  const selected = read.list.flatMap((a) => a.channels).find((c) => c.id === id);
+  if (!selected) throw new Error(`No channel ${id} in this browser`);
+  const profile = playback ? await profileId(selected) : null;
+  if (playback && read !== cache) throw new SessionChanged();
+  await savePrefs({ selectedChannelId: id, ...(playback && { selectedProfileId: profile }) });
+  sessionChoice = read.session && !profile ? { session: read.session, channelId: id } : undefined;
   return authState();
 }
 

@@ -35,7 +35,12 @@ export interface NativeSelection extends NativeMetadata {
   signed: boolean;
   paused: boolean;
   reason?: 'ended' | 'next' | 'previous' | 'repeat' | 'skip';
+  /** The adjacent slot Swift left, before any pending web edits. */
+  previousEntryId?: string;
+  tier?: QueueTier;
   dropped?: string[];
+  /** Manual rows Swift knew about before this occurrence when it advanced. */
+  priorUserIds?: string[];
   entries?: NativeEntry[];
   appended?: NativeEntry[];
   playedEntryIds?: string[];
@@ -65,8 +70,11 @@ export function nativeQueue({ queue, index, repeat, autoplay }: {
   };
 }
 
-function restoreRow(entry: NativeEntry, saved?: QueueEntry): QueueEntry {
-  if (saved?.track.videoId === entry.videoId) return saved;
+export function restoreRow(entry: NativeEntry, saved?: QueueEntry): QueueEntry {
+  if (saved?.track.videoId === entry.videoId) {
+    // A Play Next promotion can reach Swift before the debounced web save.
+    return saved.tier === entry.tier ? saved : { ...saved, tier: entry.tier };
+  }
   return {
     entryId: entry.entryId, tier: entry.tier, source: null,
     track: {
@@ -80,7 +88,7 @@ function restoreRow(entry: NativeEntry, saved?: QueueEntry): QueueEntry {
 
 /** The web process may have missed several tracks, or been killed before
  * its last localStorage write. Match instances, including duplicate songs. */
-export function reconcileQueue(saved: QueueEntry[], item: NativeSelection) {
+export function reconcileQueue(saved: QueueEntry[], item: NativeSelection, fromIndex = -1) {
   let queue = saved;
   if (item.entries?.length) {
     const existing = new Map(saved.map((row) => [row.entryId, row]));
@@ -99,10 +107,9 @@ export function reconcileQueue(saved: QueueEntry[], item: NativeSelection) {
     const missing = item.appended.filter((entry) => !existing.has(entry.entryId));
     if (missing.length) queue = [...queue, ...missing.map((entry) => restoreRow(entry))];
   }
-  if (item.dropped?.length) {
-    const dropped = new Set(item.dropped);
-    if (queue.some((entry) => dropped.has(entry.entryId))) queue = queue.filter((entry) => !dropped.has(entry.entryId));
-  }
+  const forward = !item.entries && fromIndex >= 0 &&
+    (item.reason === 'next' || item.reason === 'ended' || item.reason === 'skip');
+  const prior = forward && item.previousEntryId ? queue.findIndex((row) => row.entryId === item.previousEntryId) : -1;
   let index = queue.findIndex((entry) => entry.entryId === item.entryId);
   if (index < 0 || queue[index]!.track.videoId !== item.videoId) {
     // Playback is already audible. Keep the live item controllable even
@@ -110,11 +117,44 @@ export function reconcileQueue(saved: QueueEntry[], item: NativeSelection) {
     // A queued Music Only update and a native transition may cross. Keep
     // the occurrence's source and tier when Swift selected the original.
     const previous = queue[index];
-    const row = restoreRow({ ...item, tier: previous?.tier ?? 'context' });
+    const row = restoreRow({ ...item, tier: previous?.tier ?? item.tier ?? 'context' });
     if (previous) row.source = previous.source;
     queue = [...queue];
-    if (index < 0) index = queue.length;
-    queue[index] = row;
+    if (index < 0) {
+      // The listener removed the row while its selection was in flight.
+      // Reinsert the audible song before the unplayed tail, even on a skip.
+      index = forward ? Math.max(prior, fromIndex) + 1 : queue.length;
+      queue.splice(index, 0, row);
+    } else queue[index] = row;
+  }
+  // Swift can select B before the page hears about it. A simultaneous Play
+  // Next then inserts C between A and B. Keep C after B, but leave skipped
+  // rows that Swift already knew about behind, even after several fast skips.
+  const wrapped = index < fromIndex;
+  const until = wrapped ? queue.length : index;
+  if (forward && until > fromIndex + 1) {
+    const known = new Set(item.priorUserIds);
+    // A shuffle or drag can also insert context songs between two adjacent
+    // native slots. Keep the edited order of those songs after the live one.
+    const pending = new Set(queue.slice(fromIndex + 1, until).filter((row, offset) =>
+      (row.tier === 'user' && !known.has(row.entryId)) ||
+      (prior >= fromIndex && fromIndex + 1 + offset > prior && isNativePlayable(row))));
+    if (pending.size) {
+      // At a repeat-all boundary, late additions are still at the tail.
+      queue = queue.filter((row) => !pending.has(row));
+      if (!wrapped) index -= pending.size;
+      queue = [...queue.slice(0, index + 1), ...pending, ...queue.slice(index + 1)];
+    }
+  }
+  // A playing event can include the old current entry among the drops.
+  // Rebase the edits above while the old index still points to that entry.
+  if (item.dropped?.length) {
+    const dropped = new Set(item.dropped);
+    dropped.delete(item.entryId);
+    if (queue.some((entry) => dropped.has(entry.entryId))) {
+      queue = queue.filter((entry) => !dropped.has(entry.entryId));
+      index = queue.findIndex((entry) => entry.entryId === item.entryId);
+    }
   }
   return { queue, index };
 }

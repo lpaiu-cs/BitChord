@@ -73,6 +73,8 @@ export interface YtAuthState {
   /** True when signed-in requests will be made: signed in, connected, and a channel chosen. */
   signedIn: boolean;
   accounts: YtAccount[];
+  /** On iOS a saved channel disappeared. Keep the chooser available until the user picks a replacement. */
+  needsChannelSelection?: boolean;
   /** The channel in use, from `accounts`; null when not signed in. */
   active: (YtChannel & {
     authUser: string;

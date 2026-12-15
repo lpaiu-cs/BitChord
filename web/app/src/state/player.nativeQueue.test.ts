@@ -111,7 +111,9 @@ it('loads by ID and sends the ordered queue before readiness, including subseque
   player().next();
   player().next();
   player().previous();
-  expect(commands.slice(-3)).toEqual(['next', 'next', 'previous'].map((action) => ({ action, id: commands[0]!.id })));
+  expect(commands.slice(-3)).toEqual(['next', 'next', 'previous'].map((action) => ({
+    action, id: commands[0]!.id, routeRevision: 7,
+  })));
   expect(calls('load')).toHaveLength(1);
 });
 
@@ -166,7 +168,10 @@ it('reattaches the native queue and completed tracks after WebKit restart withou
     heard.push(...completed.map((t) => t.videoId));
   });
   expect(heard).toEqual([first, second]);
-  expect(commands).toEqual([{ action: 'attach', id: 'live', sequence: 2 }]);
+  expect(commands).toMatchObject([
+    { action: 'attach', id: 'live', sequence: 2 },
+    { action: 'queue', id: 'live', sequence: 2, entryId: 'id2', entries },
+  ]);
   notify('playing', live);
   expect(player()).toMatchObject({ index: 2, status: 'playing', repeat: 'all', autoplay: true });
   expect(state.getShownPlayhead()?.sec).toBeCloseTo(481, 0);
@@ -246,14 +251,93 @@ it('keeps unavailable catalogue placeholders and original artist IDs across reat
 
 it('replays a queue edit sent while the bridge was still delivering Next', async () => {
   await play(first, second);
-  const next = { ...rows()[1], sequence: 1, reason: 'next' };
+  const [a, b] = rows();
+  const next = { ...b, sequence: 1, reason: 'next', priorUserIds: [] };
   player().next();
   player().addToQueue([song(third)]);
-  const edited = rows();
-  expect(calls('queue').at(-1)).toMatchObject({ sequence: 0 });
+  const pending = rows()[1];
+  expect(calls('queue').at(-1)).toMatchObject({ sequence: 0, entries: [a, pending, b] });
   notify('transition', next);
-  expect(calls('queue').at(-1)).toMatchObject({ sequence: 1, entryId: next.entryId, entries: edited });
+  expect(calls('queue').at(-1)).toMatchObject({ sequence: 1, entryId: next.entryId, entries: [a, b, pending] });
   expect(calls('load')).toHaveLength(1);
+});
+
+it.each(['remove', 'drag', 'shuffle'] as const)('keeps the unplayed album tail after %s during Next', async (edit) => {
+  await play(first, second, third);
+  const [a, b, c] = rows();
+  player().next();
+  if (edit === 'remove') player().removeAt(1);
+  else if (edit === 'drag') player().move(b!.entryId, { offset: 1 });
+  else player().toggleShuffle();
+  expect(rows()[1]).toEqual(c);
+  const live = { ...b, previousEntryId: a!.entryId, sequence: 1, reason: 'next' };
+  notify('transition', live);
+  notify('playing', live);
+  expect(player()).toMatchObject({ index: 1, status: 'playing', nowPlaying: { videoId: second } });
+  expect(rows()).toEqual([a, b, c]);
+  expect(calls('load')).toHaveLength(1);
+});
+
+it('inserts a removed live entry after the last native selection even if an earlier transition was missed', async () => {
+  await play(first, second, third, first);
+  const [a, b, c, d] = rows();
+  player().next();
+  player().next();
+  player().removeAt(2);
+  notify('playing', { ...c, previousEntryId: b!.entryId, sequence: 2, reason: 'next' });
+  expect(rows()).toEqual([a, b, c, d]);
+  expect(player().index).toBe(2);
+});
+
+it('does not replay a consumed manual row after missing several playing events', async () => {
+  await play(first, second, third);
+  player().playNext([song(first)]);
+  const [a, user, b, c] = rows();
+  notify('playing', {
+    ...c, sequence: 3, reason: 'ended', previousEntryId: b!.entryId, priorUserIds: [], dropped: [user!.entryId],
+  });
+  expect(rows()).toEqual([a, b, c]);
+  expect(player().index).toBe(2);
+});
+
+it.each(['autoplay off', 'repeat all'])('discards a late radio response across a transition with %s', async (setting) => {
+  state.usePlayer.setState({ autoplay: true });
+  await play(first, second);
+  const [a, b] = rows();
+  const appended = [{ ...b, entryId: 'radio', videoId: third, tier: 'autoplay' }];
+  if (setting === 'autoplay off') player().setAutoplay(false);
+  else player().cycleRepeat();
+  notify('transition', { ...a, appended });
+  notify('transition', { ...b, sequence: 1, reason: 'next', previousEntryId: a!.entryId, appended });
+  expect(rows()).toEqual([a, b]);
+  expect(player().queue.map((row) => row.track.videoId)).toEqual([first, second]);
+});
+
+it.each(['web', 'lock screen'])('cancels a pending page skip when Previous restarts from the %s', async (origin) => {
+  let finish!: () => void;
+  player().playTracks([song(first)], 0, { type: 'playlist', title: 'Playlist' }, () => new Promise((resolve) => {
+    finish = () => resolve({ data: [song(second)], next: null });
+  }));
+  await vi.waitFor(() => expect(calls('queue').at(-1)).toMatchObject({ hasContinuation: true }));
+  notify('playing', { position: 45 });
+  await vi.waitFor(() => expect(player().nowPlaying?.format).toBe('HLS AAC direct'));
+  player().next();
+  notify('next', { position: 45 });
+  if (origin === 'web') player().previous();
+  else notify('restart');
+  notify('seeked', { position: 0 });
+  finish();
+  await vi.waitFor(() => expect(calls('queue').at(-1)).toMatchObject({ hasContinuation: false }));
+  expect(rows().map((row) => row.videoId)).toEqual([first, second]);
+  expect(player().index).toBe(0);
+  expect(calls('load')).toHaveLength(1);
+});
+
+it('uses the original output for a remote Next delivered after the next page and a route change', async () => {
+  await play(first, second);
+  notify('next', { routeRevision: 6 });
+  await vi.waitFor(() => expect(calls('load')).toHaveLength(2));
+  expect(calls('load').at(-1)).toMatchObject({ videoId: second, routeRevision: 6 });
 });
 
 it('reserves a pending playlist boundary for the page and releases it when all tracks arrive', async () => {
@@ -311,6 +395,45 @@ it('waits for the catalogue cut on a Music Only Next tap and loads it once', asy
   notify('playing', { videoId: third });
   expect(rows()[1]).toMatchObject({ entryId: target.entryId, videoId: third });
   expect(player().nowPlaying?.videoId).toBe(third);
+});
+
+it('evaluates the new Music Only neighbour on the second of two immediate Next taps', async () => {
+  const cut = 'zyxwvutsrqp';
+  state.usePlayer.setState({ preferMusicOnly: true });
+  audioVersion.mockImplementation(async (id: string) => id === third ? song(cut) : null);
+  await play(first, second, third);
+  const [a, b, c] = rows();
+  player().next();
+  player().next();
+  expect(calls('next')).toHaveLength(1);
+  notify('transition', { ...b, previousEntryId: a!.entryId, sequence: 1, reason: 'next' });
+  await vi.waitFor(() => expect(calls('load').at(-1)).toMatchObject({
+    entryId: c!.entryId, videoId: cut, routeRevision: 7,
+  }));
+  expect(rows().map((row) => row.videoId)).toEqual([first, second, cut]);
+  expect(calls('load').map((load) => load.videoId)).toEqual([first, cut]);
+});
+
+it.each(['pause', 'route change', 'rejection'])('cancels pending Music Only skips on %s', async (reason) => {
+  state.usePlayer.setState({ preferMusicOnly: true });
+  audioVersion.mockResolvedValue(null);
+  await play(first, second, third);
+  const [a, b] = rows();
+  player().next();
+  player().next();
+  if (reason === 'pause') player().togglePlay();
+  if (reason === 'rejection') {
+    notify('restart');
+    player().next();
+    expect(calls('next')).toHaveLength(2);
+  }
+  notify('transition', {
+    ...b, sequence: 1, reason: 'next', previousEntryId: a!.entryId, routeRevision: reason === 'route change' ? 8 : 7,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(player().index).toBe(1);
+  expect(calls('load')).toHaveLength(1);
+  expect(audioVersion).not.toHaveBeenCalledWith(third);
 });
 
 it.each(['next', 'ended'])('keeps a native %s selection and future edits aligned when a Music Only lookup finishes late', async (reason) => {
@@ -372,4 +495,154 @@ it('uses Music Only for a previous item that was never prepared', async () => {
   player().previous();
   await vi.waitFor(() => expect(calls('load').at(-1)).toMatchObject({ videoId: third }));
   expect(rows().map((row) => row.videoId)).toEqual([third, first]);
+});
+
+it.each(['addToQueue', 'playNext'] as const)('keeps %s across Next through to the following song', async (action) => {
+  await play(first, second);
+  const next = { ...rows()[1], sequence: 1, reason: 'next', priorUserIds: [] };
+  player().next();
+  player()[action]([song(third)]);
+  const pending = rows()[1]!;
+  notify('transition', next);
+  notify('ready', next);
+  notify('playing', next);
+  expect(player().nowPlaying?.videoId).toBe(second);
+  expect(player().queue.map((row) => row.track.videoId)).toEqual([first, second, third]);
+  expect(rows().map((row) => row.videoId)).toEqual([first, second, third]);
+  expect(rows()[2]).toEqual(pending);
+  player().next();
+  notify('playing', { ...pending, sequence: 2, reason: 'next' });
+  expect(player().nowPlaying?.videoId).toBe(third);
+  expect(calls('load')).toHaveLength(1);
+});
+
+it.each(['transition', 'ready'] as const)('rebases only the new manual rows on %s after two rapid skips', async (event) => {
+  await play(first, second);
+  player().playNext([song(third)]);
+  const [a, skipped, b] = rows();
+  player().next();
+  player().next();
+  player().playNext([song(third), song(first)]);
+  const added = rows().slice(1, 3);
+  const next = { ...b, sequence: 2, reason: 'next', priorUserIds: [skipped!.entryId] };
+  notify(event, next);
+  expect(rows()).toEqual([a, skipped, b, ...added]);
+  notify('transition', { ...skipped, sequence: 1, reason: 'next' });
+  notify('playing', { ...next, dropped: [skipped!.entryId] });
+  expect(rows()).toEqual([a, b, ...added]);
+  expect(player().queue.map((row) => row.entryId)).toEqual(rows().map((row) => row.entryId));
+  expect(player().index).toBe(1);
+});
+
+it('keeps edits when only the playing event arrives and drops the outgoing user song', async () => {
+  await play(first, second);
+  player().addToQueue([song(third)]);
+  const [a, user, b] = rows();
+  notify('playing', { ...user, sequence: 1, reason: 'next' });
+  player().playNext([song(first)]);
+  const added = rows()[2];
+  notify('playing', { ...b, sequence: 2, reason: 'ended', priorUserIds: [], dropped: [user!.entryId] });
+  expect(rows()).toEqual([a, b, added]);
+  expect(player().index).toBe(1);
+});
+
+it('moves late additions to the front of a new repeat-all cycle', async () => {
+  state.usePlayer.setState({ repeat: 'all' });
+  await play(first, second);
+  const [a, b] = rows();
+  notify('playing', { ...b, sequence: 1, reason: 'ended' });
+  player().next();
+  player().addToQueue([song(third)]);
+  const pending = rows()[2]!;
+  const wrap = { ...a, sequence: 2, reason: 'next', priorUserIds: [], dropped: [] };
+  notify('transition', wrap);
+  notify('playing', wrap);
+  expect(rows()).toEqual([a, pending, b]);
+  expect(player().index).toBe(0);
+});
+
+it('resumes the just paused next track with a new revision', async () => {
+  await play(first, second);
+  const next = { ...rows()[1], sequence: 1, reason: 'next' };
+  player().next();
+  player().togglePlay();
+  expect(calls('pause').at(-1)).toMatchObject({ revision: 1, sequence: 0 });
+  notify('transition', next);
+  notify('pause', { ...next, paused: true, revision: 1 });
+  notify('ready', { ...next, paused: true, revision: 1 });
+  expect(player().status).toBe('paused');
+  player().togglePlay();
+  expect(calls('play').at(-1)).toMatchObject({ revision: 2, sequence: 1 });
+  notify('playing', { ...next, revision: 2 });
+  notify('pause', { ...next, paused: true, revision: 1 });
+  expect(player().status).toBe('playing');
+});
+
+it('never reuses a pause revision after a skip even before Swift replies to that pause', async () => {
+  await play(first, second);
+  const next = { ...rows()[1], sequence: 1, reason: 'next' };
+  player().next();
+  player().togglePlay();
+  notify('transition', next);
+  notify('playing', next);
+  player().togglePlay();
+  expect(calls('pause').at(-1)).toMatchObject({ revision: 2, sequence: 1 });
+  notify('pause', { ...next, paused: true, revision: 4 });
+  player().togglePlay();
+  expect(calls('play').at(-1)).toMatchObject({ revision: 5, sequence: 1 });
+});
+
+it('retains a promoted manual entry and its source when the last web save is stale', async () => {
+  const source = { type: 'radio' as const, title: 'Station' };
+  const saved = [first, second, third].map((videoId, i) => ({
+    entryId: 'id' + i, tier: i === 2 ? 'autoplay' as const : 'context' as const, track: song(videoId), source,
+  }));
+  state.restoreQueue(saved, 0, null);
+  const entries = [saved[0]!, saved[2]!, saved[1]!].map((entry, i) => ({
+    entryId: entry.entryId, videoId: entry.track.videoId, duration: 2484, tier: i === 1 ? 'user' : 'context',
+  }));
+  detachedAudio.mockResolvedValue({
+    ...entries[0], id: 'live', position: 10, sequence: 0, revision: 0, paused: false,
+    entries, signed: false, client: 'VISIONOS', autoplay: true,
+  });
+  await state.reconnectIosAudio();
+  player().setAutoplay(false);
+  expect(player().queue.map((row) => row.track.videoId)).toEqual([first, third, second]);
+  expect(player().queue[1]).toEqual({ ...saved[2], tier: 'user' });
+  expect(saved[2]!.tier).toBe('autoplay');
+});
+
+it.each([true, false])('does not republish a consumed user entry when returning from radio with drop metadata=%s', async (withDrops) => {
+  await play(first);
+  state.usePlayer.setState({ autoplay: true });
+  const origin = rows()[0]!;
+  const rec = { ...origin, tier: 'autoplay', videoId: third, entryId: 'radio', title: 'R' };
+  notify('transition', { ...origin, appended: [rec] });
+  player().addToQueue([song(second)]);
+  const user = rows()[1]!;
+  expect(rows().map((row) => row.tier)).toEqual(['context', 'user', 'autoplay']);
+  for (const [index, entry] of [user, rec, origin].entries()) {
+    const event = { ...entry, sequence: index + 1, reason: index === 2 ? 'previous' : 'ended', dropped: [] };
+    notify('transition', event);
+    notify('ready', event);
+    notify('playing', { ...event, dropped: index === 1 && withDrops ? [user.entryId] : [] });
+  }
+  expect(player().nowPlaying?.videoId).toBe(first);
+  expect(rows().map((row) => row.videoId)).toEqual([first, third]);
+});
+
+it('restores history for a consumed entry missing from both the saved and live queues', async () => {
+  const current = { entryId: 'live', videoId: second, title: 'Still here', tier: 'context', duration: 120 };
+  const consumed = { entryId: 'consumed', videoId: third, tier: 'user', title: 'Already heard', duration: 32 };
+  detachedAudio.mockResolvedValue({
+    ...current, id: 'live', position: 12, sequence: 2, revision: 0, paused: false, entries: [current],
+    signed: false, client: 'VISIONOS', historyProfile: 'profile', playedEntryIds: ['consumed'], playedEntries: [consumed],
+  });
+  const heard = vi.fn();
+  await state.reconnectIosAudio(heard);
+  expect(heard).toHaveBeenCalledWith(expect.objectContaining({
+    historyProfile: 'profile',
+    completed: [expect.objectContaining({ videoId: third, title: consumed.title, durationSec: 32 })],
+  }));
+  expect(player().queue.map((row) => row.entryId)).toEqual(['live']);
 });

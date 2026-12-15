@@ -1,5 +1,6 @@
 import AVFoundation
 import MediaPlayer
+import UIKit
 import XCTest
 @testable import BitChord
 
@@ -49,10 +50,12 @@ final class NativeQueueTests: XCTestCase {
 
     @MainActor private final class Fixture {
         let center = NotificationCenter()
+        let hold = BackgroundHold()
         let audio: URL
         var events: [[String: Any]] = []
         var items: [AVPlayerItem] = []
         var requests: [String] = []
+        var signatures: [Bool] = []
         var beforeAnswer: (String) async throws -> Void = { _ in }
         var transitions: [[String: Any]] { events.filter { $0["event"] as? String == "transition" } }
 
@@ -71,7 +74,7 @@ final class NativeQueueTests: XCTestCase {
         deinit { try? FileManager.default.removeItem(at: audio) }
 
         func player(short: [Entry] = [], radio: NativeAudioPlayer.Radio? = nil) -> NativeAudioPlayer {
-            NativeAudioPlayer(hold: BackgroundHold(), center: center, makeItem: { [self] url in
+            NativeAudioPlayer(hold: hold, center: center, makeItem: { [self] url in
                 let item = AVPlayerItem(url: audio)
                 if short.contains(where: { $0.video == url.lastPathComponent }) {
                     // AVFoundation itself reaches the boundary and posts the end.
@@ -79,7 +82,8 @@ final class NativeQueueTests: XCTestCase {
                 }
                 items.append(item)
                 return item
-            }, resolve: { [self] video, _ in
+            }, resolve: { [self] video, signed in
+                signatures.append(signed)
                 requests.append(video)
                 try await beforeAnswer(video)
                 return try XCTUnwrap(URL(string: "https://rr1.example.googlevideo.com/\(video)"))
@@ -296,7 +300,7 @@ final class NativeQueueTests: XCTestCase {
         XCTAssertEqual(snapshot["videoId"] as? String, third.video)
         XCTAssertEqual(snapshot["paused"] as? Bool, false)
         XCTAssertEqual(snapshot["sequence"] as? Int, 2)
-        XCTAssertEqual(snapshot["playedEntryIds"] as? [String], [first.id, second.id])
+        XCTAssertEqual(snapshot["playedEntryIds"] as? [String], [first.id, second.id, third.id])
         XCTAssertNil(snapshot["url"])
         XCTAssertEqual(fixture.transitions.compactMap { $0["entryId"] as? String }, [second.id, third.id])
         XCTAssertEqual(fixture.transitions.compactMap { $0["reason"] as? String }, ["ended", "ended"])
@@ -393,6 +397,20 @@ final class NativeQueueTests: XCTestCase {
         player.remote("next", nil)
         try await fixture.playing(second, sequence: 2)
         XCTAssertEqual(fixture.transitions.compactMap { $0["reason"] as? String }, ["repeat", "next"])
+    }
+
+    func testRepeatingAnAcknowledgedEntryDoesNotRestoreDeletedHistory() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        try await fixture.start(player, [first, second], mode: "one")
+        try player.handle(["action": "heard", "id": "session", "sequence": 0, "entryId": first.id])
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification,
+                                        object: try XCTUnwrap(fixture.items.first))
+        try await fixture.playing(first, sequence: 1)
+        player.pageTerminated()
+        XCTAssertEqual(player.detachedAudio()?["playedEntryIds"] as? [String], [])
+        XCTAssertEqual(player.detachedAudio()?["heardCurrent"] as? Bool, true)
     }
 
     func testRepeatAllDoesNotReinsertPlayedUserEntries() async throws {
@@ -502,7 +520,7 @@ final class NativeQueueTests: XCTestCase {
         try await fixture.playing(third, sequence: 2)
         XCTAssertEqual(fixture.requests, [first.video, second.video, third.video])
         XCTAssertEqual(fixture.transitions.compactMap { $0["reason"] as? String }, ["ended", "skip"])
-        XCTAssertEqual(player.detachedAudio()?["playedEntryIds"] as? [String], [first.id])
+        XCTAssertEqual(player.detachedAudio()?["playedEntryIds"] as? [String], [first.id, third.id])
     }
 
     func testPrefetchedRefusalDoesNotRetryOrSilentlyAdvance() async throws {
@@ -600,6 +618,7 @@ final class NativeQueueTests: XCTestCase {
         fixture.center.post(name: AVAudioSession.routeChangeNotification, object: nil, userInfo: [
             AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
         ])
+        XCTAssertEqual(fixture.hold.task, .invalid)
         fixture.events.removeAll()
         player.networkChanged(available: true, metered: false)
         player.sync()
@@ -623,5 +642,380 @@ final class NativeQueueTests: XCTestCase {
         try await fixture.playing(second, sequence: 1)
         XCTAssertEqual(fixture.requests, [first.video, second.video])
         XCTAssertFalse(player.remote("next", nil))
+    }
+
+    func testPrefetchDenialSurvivesNetworkChangeBeforeNaturalEnd() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player(short: [first])
+        defer { player.reset() }
+        fixture.beforeAnswer = { [second] video in
+            if video == second.video { throw NativeStreamError.refused(403) }
+        }
+        try await fixture.start(player, [first, second, third])
+        try await fixture.waitFor { fixture.requests.contains(second.video) }
+        player.pageTerminated()
+        player.networkChanged(available: true, metered: true)
+        try await fixture.waitFor { fixture.events.contains { $0["event"] as? String == "error" } }
+        XCTAssertEqual(fixture.events.last?["status"] as? Int, 403)
+        XCTAssertEqual(fixture.requests, [first.video, second.video])
+    }
+
+    func testReconnectionDoesNotRepeatVerificationOrRateLimitedPrefetch() async throws {
+        for error in [NativeStreamError.botCheck, .verification, .refused(429)] {
+            let fixture = try Fixture()
+            let player = fixture.player()
+            defer { player.reset() }
+            fixture.beforeAnswer = { [second] video in
+                if video == second.video { throw error }
+            }
+            try await fixture.start(player, [first, second])
+            try await fixture.waitFor { fixture.requests.contains(second.video) }
+            player.networkChanged(available: false, metered: false)
+            player.networkChanged(available: true, metered: false)
+            XCTAssertTrue(player.remote("next", nil))
+            try await fixture.waitFor { fixture.events.contains { $0["event"] as? String == "error" } }
+            XCTAssertEqual(fixture.requests, [first.video, second.video])
+            XCTAssertEqual(fixture.events.last?["verification"] as? Bool, error != .refused(429))
+        }
+    }
+
+    func testReturningToWiFiDoesNotPrefetchADeniedDirectSelection() async throws {
+        for denial in [NativeStreamError.refused(403), .refused(429), .botCheck, .verification, .ageRestricted] {
+            let fixture = try Fixture()
+            let player = fixture.player()
+            defer { player.reset() }
+            fixture.beforeAnswer = { [second] video in
+                if video == second.video { throw denial }
+            }
+            // Metered playback asks for B only when the listener selects it.
+            player.networkChanged(available: true, metered: true)
+            try await fixture.start(player, [first, second])
+            XCTAssertEqual(fixture.requests, [first.video])
+            XCTAssertTrue(player.remote("next", nil))
+            try await fixture.waitFor {
+                fixture.events.contains { $0["event"] as? String == "error" && $0["sequence"] as? Int == 1 }
+            }
+            XCTAssertTrue(player.remote("previous", nil))
+            try await fixture.playing(first, sequence: 2)
+            player.networkChanged(available: true, metered: false)
+            // Consume the prefetch at the boundary so this assertion cannot
+            // pass just because a second lookup has not run yet.
+            NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification,
+                                            object: try XCTUnwrap(fixture.items.last))
+            try await fixture.waitFor {
+                fixture.events.contains { $0["event"] as? String == "error" && $0["sequence"] as? Int == 3 }
+            }
+            XCTAssertEqual(fixture.requests, [first.video, second.video, first.video])
+
+            // A fresh explicit selection after verification is still allowed.
+            fixture.beforeAnswer = { _ in }
+            try await fixture.start(player, [second])
+            XCTAssertEqual(fixture.requests, [first.video, second.video, first.video, second.video])
+        }
+    }
+
+    func testQueuedWebSkipsCannotResumeAfterUnplugOrSleepExpiry() async throws {
+        for sleep in [false, true] {
+            let fixture = try Fixture()
+            let player = fixture.player()
+            defer { player.reset() }
+            try await fixture.start(player, [first, second, third], index: 1)
+            let original = player.routeRevision
+            if sleep {
+                _ = try player.sleepTimer(["endsAt": Date().addingTimeInterval(-1).timeIntervalSince1970 * 1000,
+                                           "afterTrack": false])
+            } else {
+                fixture.center.post(name: AVAudioSession.routeChangeNotification, object: nil, userInfo: [
+                    AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+                ])
+            }
+            for action in ["next", "previous"] {
+                try player.handle(["id": "session", "action": action, "routeRevision": original])
+            }
+            player.sync()
+            XCTAssertTrue(fixture.transitions.isEmpty)
+            XCTAssertEqual(fixture.events.last?["entryId"] as? String, second.id)
+            XCTAssertEqual(fixture.events.last?["paused"] as? Bool, true)
+            XCTAssertNotEqual(original, player.routeRevision)
+            try player.handle(["id": "session", "action": "next", "routeRevision": player.routeRevision])
+            try await fixture.playing(third, sequence: 1)
+        }
+    }
+
+    func testPreviousRestartsButCanLeaveAFailedItemAfterTenSeconds() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        player.networkChanged(available: true, metered: true)
+        try await fixture.start(player, [first, second], index: 1, position: 15)
+        XCTAssertTrue(player.remote("previous", nil))
+        XCTAssertTrue(fixture.events.contains { $0["event"] as? String == "restart" })
+        try await fixture.waitFor { fixture.events.contains { $0["event"] as? String == "seeked" } }
+        try await fixture.start(player, [first, second], index: 1, position: 15)
+        try await fixture.waitFor { fixture.items.count == 2 && (fixture.events.last?["position"] as? Double ?? 0) > 10 }
+        fixture.beforeAnswer = { [second] video in
+            if video == second.video { throw NativeStreamError.refused(403) }
+        }
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification,
+                                        object: try XCTUnwrap(fixture.items.last))
+        try await fixture.waitFor { fixture.events.last?["event"] as? String == "error" }
+        XCTAssertTrue(player.remote("previous", nil))
+        try await fixture.playing(first, sequence: 1)
+    }
+
+    func testConsumedManualRowsSurviveMissedEventsUntilQueueAcknowledgement() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        let manual = Entry("manual", first.video, tier: "user")
+        try await fixture.start(player, [first, manual, second, third])
+        for (i, row) in [manual, second, third].enumerated() {
+            XCTAssertTrue(player.remote("next", nil))
+            try await fixture.playing(row, sequence: i + 1)
+        }
+        XCTAssertEqual(fixture.transitions.last?["dropped"] as? [String], [manual.id])
+        XCTAssertEqual(fixture.transitions.last?["previousEntryId"] as? String, second.id)
+        try player.handle(["id": "session", "sequence": 3, "action": "queue", "entryId": third.id,
+                           "entries": [first, second, third].map(\.fields)])
+        player.sync()
+        XCTAssertEqual(fixture.events.last?["dropped"] as? [String], [])
+    }
+
+    func testHistoryAcknowledgementSurvivesDeletionAndProfileSwitch() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        try await fixture.start(player, [first, second, third])
+        try player.handle(["action": "heard", "id": "session", "sequence": 0, "entryId": first.id])
+        // Clearing history now must not be undone by a page restart or a pause.
+        player.pageTerminated()
+        player.remote("pause", nil)
+        XCTAssertEqual(player.detachedAudio()?["heardCurrent"] as? Bool, true)
+        XCTAssertEqual(player.detachedAudio()?["playedEntryIds"] as? [String], [])
+        try player.handle(["action": "attach", "id": "session", "sequence": 0])
+        try player.handle(["action": "profile", "id": "session", "profile": "b"])
+        player.remote("next", nil)
+        try await fixture.playing(second, sequence: 1)
+        try player.handle(["action": "profile", "id": "session", "profile": "a"])
+        player.pageTerminated()
+        XCTAssertEqual(player.detachedAudio()?["historyProfile"] as? String, "b")
+        XCTAssertEqual(player.detachedAudio()?["playedEntryIds"] as? [String], [second.id])
+        // WebKit has read this snapshot. A remote skip and pause happen
+        // before the engine finishes loading and sends its attach command.
+        player.remote("next", nil)
+        try await fixture.playing(third, sequence: 2)
+        player.remote("pause", nil)
+        let reply = try player.handle(["action": "attach", "id": "session", "sequence": 1]) as? [String: Any]
+        XCTAssertEqual(reply?["historyProfile"] as? String, "a")
+        XCTAssertEqual(reply?["playedEntryIds"] as? [String], [third.id])
+        XCTAssertEqual(reply?["paused"] as? Bool, true)
+        XCTAssertEqual(reply?["sequence"] as? Int, 2)
+        XCTAssertNil(player.detachedAudio())
+    }
+
+    func testPauseAfterTwoImmediateSkipsStillAppliesToTheLiveDeck() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        try await fixture.start(player, [first, second, third])
+        try player.handle(["id": "session", "action": "next"])
+        try player.handle(["id": "session", "action": "next"])
+        try player.handle(["id": "session", "sequence": 0, "action": "pause", "revision": 1])
+        try await fixture.waitFor {
+            fixture.events.contains { $0["event"] as? String == "ready" && $0["sequence"] as? Int == 2 }
+        }
+        player.sync()
+        let state = try XCTUnwrap(fixture.events.last)
+        XCTAssertEqual(state["entryId"] as? String, third.id)
+        XCTAssertEqual(state["paused"] as? Bool, true)
+        XCTAssertEqual(state["revision"] as? Int, 1)
+        XCTAssertFalse(fixture.events.contains { $0["event"] as? String == "playing" && $0["sequence"] as? Int == 2 })
+        player.pageTerminated()
+        try player.handle(["id": "session", "action": "attach", "sequence": 2])
+        try player.handle(["id": "session", "action": "play", "sequence": 2, "revision": 2])
+        try await fixture.playing(third, sequence: 2)
+        try player.handle(["id": "session", "sequence": 0, "action": "pause", "revision": 3])
+        player.sync()
+        XCTAssertEqual(fixture.events.last?["paused"] as? Bool, false)
+    }
+
+    func testSignedRetryStaysWithOneEntryIncludingARepeatedVideo() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        let duplicate = Entry("repeat", first.video)
+        try player.handle(["action": "load", "id": "session", "entryId": first.id, "videoId": first.video,
+                           "autoplay": true, "signed": true, "hasAccount": true, "duration": 30.0])
+        try fixture.queue(player, [first, second, duplicate])
+        try await fixture.playing(first, sequence: 0)
+        try await fixture.waitFor { fixture.requests.contains(second.video) }
+        XCTAssertEqual(fixture.signatures, [true, false])
+        try fixture.queue(player, [first, duplicate])
+        try await fixture.waitFor { fixture.requests.count >= 3 }
+        XCTAssertEqual(fixture.signatures, [true, false, false])
+        let failed = try XCTUnwrap(fixture.items.first)
+        fixture.events.removeAll()
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: failed)
+        try await fixture.playing(first, sequence: 0)
+        XCTAssertEqual(fixture.signatures[3], true)
+    }
+
+    func testDuplicateOfflineFailureWaitsForOneReconnection() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        try await fixture.start(player, [first], position: 8)
+        player.pageTerminated()
+        player.networkChanged(available: false, metered: false)
+        fixture.events.removeAll()
+        let item = try XCTUnwrap(fixture.items.first)
+        XCTAssertEqual(fixture.hold.task, .invalid)
+        for _ in 0..<2 {
+            NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+            XCTAssertNotEqual(fixture.hold.task, .invalid)
+        }
+        XCTAssertEqual(fixture.events.last?["event"] as? String, "waiting")
+        player.networkChanged(available: true, metered: true)
+        try await fixture.playing(first, sequence: 0)
+        XCTAssertEqual(fixture.hold.task, .invalid)
+        XCTAssertEqual(fixture.requests, [first.video, first.video])
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(player.detachedAudio()?["position"] as? Double), 7.9)
+        XCTAssertEqual(player.detachedAudio()?["paused"] as? Bool, false)
+    }
+
+    func testDetachedHistoryIncludesLastSongEvenAfterQueueEnds() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player(short: [first, second])
+        defer { player.reset() }
+        try await fixture.start(player, [first, second])
+        player.pageTerminated()
+        try await fixture.playing(second, sequence: 1)
+        try await fixture.waitFor {
+            fixture.events.contains { $0["event"] as? String == "ended" && $0["entryId"] as? String == self.second.id }
+        }
+        XCTAssertEqual(player.detachedAudio()?["playedEntryIds"] as? [String], [first.id, second.id])
+    }
+
+    func testPlayingReportsConsumedRowsAndKeepsRemovedHistoryOffTheLiveQueue() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        let manual = Entry("manual", second.video, tier: "user")
+        let radio = Entry("mix", third.video, tier: "autoplay")
+        try await fixture.start(player, [first, manual, radio])
+        player.pageTerminated()
+        player.remote("next", nil)
+        try await fixture.playing(manual, sequence: 1)
+        player.remote("next", nil)
+        try await fixture.playing(radio, sequence: 2)
+        let event = fixture.events.last { $0["event"] as? String == "playing" }
+        XCTAssertEqual(fixture.transitions.last?["priorUserIds"] as? [String], [manual.id])
+        XCTAssertEqual(event?["dropped"] as? [String], [manual.id])
+        player.remote("pause", nil)
+        let snapshot = try XCTUnwrap(player.detachedAudio())
+        XCTAssertEqual(snapshot["playedEntryIds"] as? [String], [first.id, manual.id, radio.id])
+        let consumed = try XCTUnwrap(snapshot["playedEntries"] as? [[String: Any]])
+        XCTAssertEqual(consumed.compactMap { $0["videoId"] as? String }, [second.video])
+        let live = try XCTUnwrap(snapshot["entries"] as? [[String: Any]])
+        XCTAssertEqual(live.compactMap { $0["entryId"] as? String }, [first.id, radio.id])
+    }
+
+    func testResumeAfterPauseCrossesATransitionWithoutReusingRevision() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        try await fixture.start(player, [first, second])
+        try player.handle(["id": "session", "action": "next"])
+        try player.handle(["id": "session", "action": "pause", "sequence": 0, "revision": 1])
+        try await fixture.waitFor {
+            fixture.events.contains { $0["event"] as? String == "ready" && $0["sequence"] as? Int == 1 }
+        }
+        player.sync()
+        let revision = try XCTUnwrap(fixture.events.last?["revision"] as? Int)
+        XCTAssertEqual(revision, 1)
+        // An old command is still rejected. The live page uses the acknowledged revision plus one.
+        try player.handle(["id": "session", "action": "play", "sequence": 1, "revision": revision])
+        player.sync()
+        XCTAssertEqual(fixture.events.last?["paused"] as? Bool, true)
+        try player.handle(["id": "session", "action": "play", "sequence": 1, "revision": revision + 1])
+        try await fixture.playing(second, sequence: 1)
+    }
+
+    func testSignOutInvalidatesSignedStandbyAndPausedInitialSelection() async throws {
+        for hasPlayingSong in [true, false] {
+            let fixture = try Fixture()
+            let profile = String(repeating: "b", count: 64)
+            var jar = [try XCTUnwrap(HTTPCookie(properties: [
+                .name: "SAPISID", .value: "fixture-only", .domain: ".youtube.com", .path: "/"
+            ]))]
+            let resolver = NativeStreamResolver(cookieJar: CookieJar(), cookies: { jar })
+            let session = await resolver.sessionToken()
+            let confirmed = await resolver.confirm(session: try XCTUnwrap(session), channel: "0:own", profile: profile)
+            XCTAssertTrue(confirmed)
+            let player = NativeAudioPlayer(hold: fixture.hold, center: fixture.center,
+                makeItem: { _ in AVPlayerItem(url: fixture.audio) }, resolver: resolver) { fixture.events.append($0) }
+            defer { player.reset() }
+            if hasPlayingSong {
+                try player.handle(["action": "load", "id": "public", "entryId": first.id, "videoId": first.video,
+                                   "autoplay": true, "url": "https://rr1.googlevideo.com/public"])
+                try await fixture.playing(first, sequence: 0)
+            }
+            try player.handle(["action": "load", "id": "protected", "entryId": second.id, "videoId": second.video,
+                               "url": "https://rr1.googlevideo.com/protected", "signed": true, "autoplay": false,
+                               "hasAccount": true, "channelId": "0:own", "playbackProfile": profile])
+            try await fixture.waitFor {
+                fixture.events.contains { $0["event"] as? String == "ready" && $0["id"] as? String == "protected" }
+            }
+            jar = []
+            _ = await resolver.sessionToken()
+            let error = try XCTUnwrap(fixture.events.last { $0["event"] as? String == "error" })
+            XCTAssertEqual(error["id"] as? String, "protected")
+            XCTAssertEqual(error["verification"] as? Bool, true)
+            XCTAssertEqual(error["terminal"] as? Bool, true)
+            try player.handle(["action": "play", "id": "protected", "revision": 1])
+            player.sync()
+            XCTAssertEqual(fixture.events.last?["id"] as? String, hasPlayingSong ? "public" : "protected")
+            XCTAssertEqual(fixture.events.last?["event"] as? String, hasPlayingSong ? "playing" : "error")
+            XCTAssertFalse(fixture.events.contains { $0["id"] as? String == "protected" && $0["event"] as? String == "playing" })
+        }
+    }
+
+    func testSignOutAfterSingleSignedRetryStillAllowsNextPublicSong() async throws {
+        let profile = String(repeating: "a", count: 64)
+        let channel = "0:own"
+        var jar = [try XCTUnwrap(HTTPCookie(properties: [
+            .name: "SAPISID", .value: "fixture-only", .domain: ".youtube.com", .path: "/"
+        ]))]
+        let fixture = try Fixture()
+        let resolver = NativeStreamResolver(cookieJar: CookieJar(), cookies: { jar }) { request in
+            let url = try XCTUnwrap(request.url)
+            let ok = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            if url.path == "/sw.js_data" { return (try NativeStreamResolverTests.session(), ok) }
+            let body = try JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any]
+            fixture.requests.append(try XCTUnwrap(body?["videoId"] as? String))
+            fixture.signatures.append(request.value(forHTTPHeaderField: "Authorization") != nil)
+            let file = ["url": "https://rr1.googlevideo.com/file", "mimeType": "audio/mp4; codecs=mp4a"]
+            let content: [String: Any] = ["playabilityStatus": ["status": "OK"], "streamingData": ["adaptiveFormats": [file]]]
+            return (try JSONSerialization.data(withJSONObject: content), ok)
+        }
+        let session = await resolver.sessionToken()
+        let confirmed = await resolver.confirm(session: try XCTUnwrap(session), channel: channel, profile: profile)
+        XCTAssertTrue(confirmed)
+        let player = NativeAudioPlayer(hold: BackgroundHold(), center: fixture.center,
+            makeItem: { _ in AVPlayerItem(url: fixture.audio) }, resolver: resolver) { fixture.events.append($0) }
+        defer { player.reset() }
+        player.networkChanged(available: true, metered: true)
+        try player.handle(["action": "load", "id": "session", "entryId": first.id, "videoId": first.video,
+                           "autoplay": true, "signed": true, "hasAccount": true, "channelId": channel,
+                           "playbackProfile": profile, "duration": 30.0])
+        try fixture.queue(player, [first, second])
+        try await fixture.playing(first, sequence: 0)
+        jar = []
+        _ = await resolver.sessionToken()
+        player.pageTerminated()
+        XCTAssertTrue(player.remote("next", nil))
+        try await fixture.playing(second, sequence: 1)
+        XCTAssertEqual(fixture.requests, [first.video, second.video])
+        XCTAssertEqual(fixture.signatures, [true, false])
     }
 }

@@ -10,7 +10,7 @@ final class NativeStreamResolverTests: XCTestCase {
 
     /// Like the public /sw.js_data response, the session tuple contains
     /// nulls and unrelated fields alongside the device-info array.
-    private func session() throws -> Data {
+    static func session() throws -> Data {
         var info = [Any](repeating: NSNull(), count: 17)
         info[13] = "fixture-visitor"
         info[16] = "fixture-web-version"
@@ -32,7 +32,7 @@ final class NativeStreamResolverTests: XCTestCase {
                           answer: @escaping @MainActor (URLRequest) async throws -> (Data, Int)) -> NativeStreamResolver {
         NativeStreamResolver(cookieJar: CookieJar(), timeout: timeout, fetch: { request in
             let url = try XCTUnwrap(request.url)
-            let (data, status) = url.path == "/sw.js_data" ? (try self.session(), 200) : try await answer(request)
+            let (data, status) = url.path == "/sw.js_data" ? (try Self.session(), 200) : try await answer(request)
             return (data, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
         })
     }
@@ -71,7 +71,7 @@ final class NativeStreamResolverTests: XCTestCase {
         let subject = NativeStreamResolver(cookieJar: CookieJar(), cookies: { jar }) { request in
             let url = try XCTUnwrap(request.url)
             let http = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
-            if url.path == "/sw.js_data" { return (try self.session(), http) }
+            if url.path == "/sw.js_data" { return (try Self.session(), http) }
             sent += 1
             if switchDuringResponse { jar = [] }
             return (response, http)

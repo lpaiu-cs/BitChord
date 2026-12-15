@@ -46,7 +46,7 @@ final class NativeStreamResolver {
 
     private var sessionFingerprint: SHA256.Digest?
     private var sessionNonce: String?
-    private var currentIdentity: Identity?
+    private(set) var currentIdentity: Identity?
     var identityDidChange: (() -> Void)?
 
     private func replaceIdentity(_ next: Identity?) {
