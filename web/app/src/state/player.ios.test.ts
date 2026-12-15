@@ -5,13 +5,18 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { useIosPlaybackSync } from '@/iosPlaybackSync';
 import type { Track } from '@/data/music/types';
 import { asEntry } from '@/playback/queue/timeline';
+import { UpNext } from '@/shell/UpNext';
 import { getPlayhead, restoreLastPlayback, restoreQueue, usePlayer } from './player';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const radio = vi.hoisted(() => vi.fn());
 vi.mock('@/data/music/api', () => ({ fetchRadio: radio }));
-vi.mock('@/config', () => ({ config: { ios: true, standalone: true } }));
+const config = vi.hoisted(() => ({ ios: true, standalone: true }));
+vi.mock('@/config', () => ({ config }));
+vi.mock('@/party/listenTogether', () => ({
+  useParty: (select: (state: unknown) => unknown) => select({ code: null, playback: { autoplayEnabled: false } }),
+}));
 
 function song(id: string): Track {
   return {
@@ -196,4 +201,55 @@ it('moves by one via the menu without crossing the current song or dropping on a
   expect(remaining()).toEqual(['album2', 'album1']);
   player().move(a!.entryId, { offset: -1 });
   expect(remaining()).toEqual(['album1', 'album2']);
+});
+
+it('does not move after a missing, playing or identical entry', () => {
+  const original = player().queue;
+  const [current, a, b] = original;
+  player().move(a!.entryId, { after: 'missing' });
+  player().move(b!.entryId, { after: current!.entryId });
+  player().move(a!.entryId, { after: a!.entryId });
+  player().move('missing', { after: b!.entryId });
+  expect(player().queue).toBe(original);
+});
+
+it.each([true, false])('shows a line below only the last song and drops the chosen copy there (iOS=%s)', (ios) => {
+  const queue = ['current', 'same', 'same', 'last'].map((id) => asEntry(song(id), 'context', album));
+  usePlayer.setState({ queue, index: 0 });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const drag = (row: HTMLElement, type: string, clientY = 0) => {
+    // happy-dom's DragEvent does not pass through pointer coordinates.
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY });
+    Object.defineProperty(event, 'dataTransfer', { value: new DataTransfer() });
+    act(() => { row.dispatchEvent(event); });
+  };
+  config.ios = ios;
+  try {
+    act(() => root.render(createElement(UpNext)));
+    const [first, second, last] = host.querySelectorAll<HTMLElement>('li[draggable="true"]');
+    for (const row of [second!, last!]) {
+      vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 300, 55));
+    }
+    drag(first!, 'dragstart');
+    drag(second!, 'dragover', 150);
+    expect(second!.dataset.over).toBe('before');
+    drag(last!, 'dragover', 105);
+    expect(last!.dataset.over).toBe('before');
+    drag(last!, 'dragover', 150);
+    expect(last!.dataset.over).toBe('after');
+    drag(first!, 'dragend');
+    expect(host.querySelector('[data-over]')).toBeNull();
+    expect(player().queue).toBe(queue);
+
+    drag(first!, 'dragstart');
+    drag(last!, 'dragover', 150);
+    drag(last!, 'drop', 150);
+    expect(player().queue).toEqual([queue[0], queue[2], queue[3], queue[1]]);
+    expect(player().queue.at(-1)).toBe(queue[1]);
+    expect(host.querySelector('[data-over]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    config.ios = true;
+  }
 });

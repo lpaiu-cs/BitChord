@@ -283,3 +283,25 @@ it('does not apply a delayed Next to a new station started from the same song', 
   expect(player().index).toBe(0);
   expect(calls).toHaveLength(1);
 });
+
+it.each(['offline', 'no playable rows'])('retains manual retry after the last URL fails and the continuation has %s', async (result) => {
+  let finish!: () => void;
+  const page = new Promise<{ data: Track[]; next: null }>((resolve, reject) => {
+    finish = () => result === 'offline' ? reject(new Error('page unavailable')) : resolve({ data: [], next: null });
+  });
+  player().playTracks([song('99'), song('100')], 0, { type: 'playlist', title: 'Long' }, () => page);
+  await settle();
+  offline.add('100');
+  notify('ended');
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(player().status).toBe('error');
+  finish();
+  await settle();
+  expect(player().status).toBe('error');
+  expect(player().error).toBe('offline');
+  offline.clear();
+  player().togglePlay();
+  await settle();
+  expect(player().status).toBe('playing');
+  expect(calls.map(({ id }) => id)).toEqual(['99', '100', '100']);
+});

@@ -128,8 +128,8 @@ interface PlayerState extends Settings {
   jumpTo: (index: number) => void;
   moveToNext: (index: number) => void;
   removeAt: (index: number) => void;
-  /** Moves an upcoming row; both indices are into [queue] and after the playing one. */
-  move: (entryId: string, target: { before: string } | { offset: -1 | 1 }) => void;
+  /** Move an upcoming entry to a drop line or by one place from the menu. */
+  move: (entryId: string, target: { before: string } | { after: string } | { offset: -1 | 1 }) => void;
   /** "Clear": the upcoming hand-queued tracks. The album or playlist and AutoPlay stay. */
   clearUpNext: () => void;
   next: () => void;
@@ -917,13 +917,21 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   move(entryId, target) {
     const { queue, index } = get();
     const from = queue.findIndex((e) => e.entryId === entryId);
-    const before = 'before' in target ? queue.findIndex((e) => e.entryId === target.before) : -1;
-    // The insertion line is above the target. Removing an earlier item
-    // shifts that line by one, even if several rows have the same video ID.
-    const to = 'offset' in target ? from + target.offset : before - Number(from < before);
-    if (from <= index || to <= index || from >= queue.length || to >= queue.length || from === to) return;
+    if (from <= index) return;
     const next = [...queue];
     const [entry] = next.splice(from, 1);
+    let to: number;
+    if ('offset' in target) {
+      to = from + target.offset;
+    } else {
+      // Resolve the line after removing the source. A vanished target or
+      // a drop on the source itself should leave the original queue alone.
+      const anchor = 'before' in target ? target.before : target.after;
+      const at = next.findIndex((e) => e.entryId === anchor);
+      if (at <= index) return;
+      to = 'after' in target ? at + 1 : at;
+    }
+    if (to <= index || to > next.length || from === to) return;
     next.splice(to, 0, entry!);
     set({ queue: next });
     intent();
@@ -1366,7 +1374,7 @@ async function advance(auto: boolean, autoplay = true, priorRoute = currentRoute
     // current entry for Retry instead of wrapping to the first track.
     const { queue, index } = usePlayer.getState();
     if (playlistCursor && index + 1 >= queue.length) {
-      if (auto) usePlayer.setState({ status: 'paused' });
+      if (auto && usePlayer.getState().status !== 'error') usePlayer.setState({ status: 'paused' });
       return;
     }
   }
@@ -1379,8 +1387,9 @@ async function advance(auto: boolean, autoplay = true, priorRoute = currentRoute
     plan = planNext(auto);
   }
   if (!plan) {
-    // The end: leave the last track loaded and paused, as a music app does.
-    if (auto) usePlayer.setState({ status: 'paused' });
+    // Pause only a finished track. A failed load has no playable element
+    // and needs the error state's fresh URL request on the next Play.
+    if (auto && usePlayer.getState().status !== 'error') usePlayer.setState({ status: 'paused' });
     return;
   }
   if (plan.kind === 'repeat-one') {

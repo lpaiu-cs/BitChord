@@ -1,7 +1,7 @@
 ﻿import { party, useParty } from '@/party/listenTogether';
 import { Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { desktop } from '@/desktop';
 import { config } from '@/config';
@@ -16,56 +16,66 @@ const circleButton =
   'grid size-8 pointer-coarse:size-11 flex-none place-items-center rounded-full bg-quinary text-primary transition-colors duration-100 hover:bg-quaternary aria-pressed:text-key';
 const list = 'flex flex-col';
 
+type QueueDrag = { from: string; target?: { entryId: string; side: 'before' | 'after' } };
+
 /** A row: 55px, [art] 40px [title] 1fr [right] 44px, gap 12px, radius 6px; a key-colour line where a drag would drop. */
 function Row({
   entry,
   at,
-  onDragStart,
-  onDropAt,
-  dragging,
+  drag,
+  setDrag,
   position,
   total,
 }: {
   entry: QueueEntry;
   at: number;
-  onDragStart: (entryId: string | null) => void;
-  onDropAt: (entryId: string) => void;
-  dragging: boolean;
+  drag: QueueDrag | null;
+  setDrag: (drag: QueueDrag | null) => void;
   position: number;
   total: number;
 }) {
   const { jumpTo, removeAt, playNext, moveToNext, move } = usePlayer.getState();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [over, setOver] = useState(false);
+  const over = drag?.target?.entryId === entry.entryId ? drag.target.side : undefined;
+  // Only the final song has no following row to offer a line below it.
+  const dropSide = (e: DragEvent<HTMLLIElement>) => {
+    if (position !== total) return 'before';
+    const { top, height } = e.currentTarget.getBoundingClientRect();
+    return e.clientY > top + height / 2 ? 'after' : 'before';
+  };
   const close = useCallback(() => setAnchor(null), []);
   const { track } = entry;
 
   return (
     <li
-      className="group/row relative grid h-[55px] grid-cols-[40px_minmax(0,1fr)_44px] items-center gap-x-3 rounded-row px-2.5 [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_55px] hover:bg-quinary data-dragging:opacity-40 data-over:before:absolute data-over:before:inset-x-2.5 data-over:before:-top-px data-over:before:border-t-2 data-over:before:border-t-key"
+      className="group/row relative grid h-[55px] grid-cols-[40px_minmax(0,1fr)_44px] items-center gap-x-3 rounded-row px-2.5 [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_55px] hover:bg-quinary data-dragging:opacity-40 data-over:before:absolute data-over:before:inset-x-2.5 data-[over=before]:before:-top-px data-[over=after]:before:bottom-0 data-over:before:border-t-2 data-over:before:border-t-key"
       aria-posinset={position}
       aria-setsize={total}
-      data-over={over || undefined}
-      data-dragging={dragging || undefined}
+      data-over={over}
+      data-dragging={drag?.from === entry.entryId || undefined}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', track.title);
-        onDragStart(entry.entryId);
+        setDrag({ from: entry.entryId });
       }}
-      onDragEnd={() => {
-        setOver(false);
-        onDragStart(null);
-      }}
+      onDragEnd={() => setDrag(null)}
       onDragOver={(e) => {
+        if (!drag || drag.from === entry.entryId) return;
         e.preventDefault();
-        setOver(true);
+        const side = dropSide(e);
+        if (side !== over) setDrag({ from: drag.from, target: { entryId: entry.entryId, side } });
       }}
-      onDragLeave={() => setOver(false)}
+      onDragLeave={(e) => {
+        if (!drag || !over || (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) return;
+        setDrag({ from: drag.from });
+      }}
       onDrop={(e) => {
         e.preventDefault();
-        setOver(false);
-        onDropAt(entry.entryId);
+        if (!drag) return;
+        const side = over ?? dropSide(e);
+        move(drag.from, side === 'after' ? { after: entry.entryId } : { before: entry.entryId });
+        setDrag(null);
       }}
       onDoubleClick={(e) => {
         if (!(e.target as Element).closest('button')) jumpTo(at);
@@ -202,10 +212,10 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
   const repeat = usePlayer((s) => s.repeat);
   const crossfadeSec = usePlayer((s) => s.crossfadeSec);
   const automix = usePlayer((s) => s.automix);
-  const { clearUpNext, setAutoplay, setCrossfade, move } = usePlayer.getState();
+  const { clearUpNext, setAutoplay, setCrossfade } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [dragFrom, setDragFrom] = useState<string | null>(null);
+  const [drag, setDrag] = useState<QueueDrag | null>(null);
   const close = useCallback(() => setAnchor(null), []);
 
   const upcoming = useMemo(() => queue.slice(index + 1).map((entry, i) => ({ entry, at: index + 1 + i })), [queue, index]);
@@ -223,12 +233,8 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
       at={at}
       position={at - index}
       total={upcoming.length}
-      dragging={dragFrom === entry.entryId}
-      onDragStart={setDragFrom}
-      onDropAt={(to) => {
-        if (dragFrom !== null) move(dragFrom, { before: to });
-        setDragFrom(null);
-      }}
+      drag={drag}
+      setDrag={setDrag}
     />
   );
 
