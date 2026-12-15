@@ -6,7 +6,7 @@ export type DetachedAudio = Source & Pick<AudioEvent, 'id' | 'position' | 'durat
 
 interface AudioEvent {
   id: string;
-  event: 'ready' | 'playing' | 'pause' | 'waiting' | 'time' | 'seeked' | 'ended' | 'error' | 'next' | 'previous';
+  event: 'ready' | 'playing' | 'pause' | 'waiting' | 'time' | 'seeked' | 'ended' | 'error' | 'next' | 'previous' | 'resume';
   position: number;
   duration: number;
   paused: boolean;
@@ -171,17 +171,25 @@ export class NativeAudio {
   }
 
   private receive(e: AudioEvent) {
-    if (!this.id || e.id !== this.id || (this.failed && e.event !== 'pause')) return;
+    if (!this.id || e.id !== this.id) return;
+    // A terminal media failure must not disable the listener's controls
+    // while a replacement URL is being obtained.
     const name = e.event;
+    const skip = name === 'next' || name === 'previous';
+    if (this.failed && !skip && name !== 'pause' && name !== 'resume') return;
     // A pause sent before a quick restart can arrive after Play. A real
     // interruption after Play carries the new revision and must still win.
     const stale = e.revision < this.revision;
-    if (stale && name !== 'error' && name !== 'ready' && name !== 'seeked') return;
+    if (stale && !skip && name !== 'error' && name !== 'ready' && name !== 'seeked') return;
     if (this.seeking && name === 'time') return;
     this.tick = performance.now();
     if (Number.isFinite(e.position)) this.position = e.position;
     if (e.duration > 0) this.duration = e.duration;
-    if (name === 'next' || name === 'previous') return this.emit(name);
+    if (skip) return this.emit(name);
+    if (name === 'resume') {
+      this.paused = false;
+      return this.emit('waiting');
+    }
     if (name === 'error') {
       if (!stale) this.paused = e.paused;
       if ([401, 403, 429].includes(e.status ?? 0)) {

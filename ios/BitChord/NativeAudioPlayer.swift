@@ -24,6 +24,7 @@ final class NativeAudioPlayer {
         var artwork: String?
         var knownDuration = 0.0
         var position: Double
+        var lastClock = 0.0
         var wantsPlay: Bool
         var ready = false
         var seeking = false
@@ -203,7 +204,16 @@ final class NativeAudioPlayer {
             metadata(track, params)
             if track === active, track.ready { publish(track) }
         case "play":
-            guard track.state != "error" else { return NSNull() }
+            if track.state == "error" {
+                // Only change the intent for the replacement URL. Never
+                // restart a failed item or claim that audio has resumed.
+                if track === active {
+                    track.wantsPlay = true
+                    interruptionID = nil
+                    send(track, "resume")
+                }
+                return NSNull()
+            }
             if track === spare {
                 active = track
                 spare = nil
@@ -277,7 +287,13 @@ final class NativeAudioPlayer {
                     track.heldAhead = true
                     self.hold.hold(seconds: 25)
                 }
-                if UIApplication.shared.applicationState != .background { self.send(track, "time") }
+                // The web queue persists its place every five seconds.
+                // While hidden, send just enough samples for that save.
+                if self.detachedID == nil && (UIApplication.shared.applicationState != .background ||
+                    abs(track.position - track.lastClock) >= 4.9) {
+                    track.lastClock = track.position
+                    self.send(track, "time")
+                }
             }
         }
         watch(track)

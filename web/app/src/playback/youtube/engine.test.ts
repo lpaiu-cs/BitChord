@@ -600,7 +600,7 @@ it('retains the native playhead on an access refusal and never automatically req
   expect(fetch).toHaveBeenCalledOnce();
 });
 
-it.each(['button', 'route'])('keeps a %s pause while obtaining a fresh AVPlayer URL', async (source) => {
+it.each(['button', 'route', 'remote resume'])('honors %s while obtaining a fresh AVPlayer URL', async (source) => {
   const { engine, audio, lastLoad, notify } = avPlayer();
   const started = engine.load('withavplay5');
   await vi.waitFor(() => expect(lastLoad()).toBeDefined());
@@ -615,12 +615,25 @@ it.each(['button', 'route'])('keeps a %s pause while obtaining a fresh AVPlayer 
   await vi.waitFor(() => expect(finish).toBeDefined());
   if (source === 'button') audio.pause();
   else notify('pause', { position: 72, paused: true });
+  const resume = source === 'remote resume';
+  if (resume) {
+    const next = vi.fn();
+    const previous = vi.fn();
+    audio.addEventListener('next', next);
+    audio.addEventListener('previous', previous);
+    notify('next', { position: 72 });
+    notify('previous', { position: 72 });
+    expect(next).toHaveBeenCalledOnce();
+    expect(previous).toHaveBeenCalledOnce();
+    notify('resume', { position: 72 });
+    expect(audio.paused).toBe(false);
+  }
   finish();
   await vi.waitFor(() => expect(lastLoad()?.id).not.toBe(id));
-  expect(lastLoad()).toMatchObject({ position: 72, autoplay: false });
-  notify('ready', { position: 72, paused: true });
+  expect(lastLoad()).toMatchObject({ position: 72, autoplay: resume });
+  notify(resume ? 'playing' : 'ready', { position: 72, paused: !resume });
   await vi.waitFor(() => expect(engine.onRecovered).toHaveBeenCalledOnce());
-  expect(audio.paused).toBe(true);
+  expect(audio.paused).toBe(!resume);
   await engine.stop();
 });
 

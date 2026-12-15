@@ -224,8 +224,11 @@ final class NativeAudioTests: XCTestCase {
         try player.handle(["id": "stalled", "action": "pause"])
         XCTAssertEqual(events.last?["event"] as? String, "pause")
         try player.handle(["id": "stalled", "action": "play"])
+        XCTAssertEqual(events.last?["event"] as? String, "resume")
+        XCTAssertEqual(events.last?["paused"] as? Bool, false)
         player.sync()
-        XCTAssertEqual(events.last?["paused"] as? Bool, true)
+        XCTAssertEqual(events.last?["event"] as? String, "error")
+        XCTAssertEqual(events.last?["paused"] as? Bool, false)
         XCTAssertFalse(events.contains { $0["event"] as? String == "playing" })
     }
 }

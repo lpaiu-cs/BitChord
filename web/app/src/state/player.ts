@@ -1540,7 +1540,8 @@ async function swapVersion(entry: QueueEntry, target: Track, map: { map(ms: numb
   // The listener may have paused or removed headphones during the load.
   if (cut) wasPlaying = !front.audio.paused;
   // This cut played on while that one loaded: land on where it is now.
-  if (wasPlaying) back.audio.currentTime = landing();
+  // A pause during an iOS cut changes whether to play, not where to land.
+  if (cut || wasPlaying) back.audio.currentTime = landing();
   fade.pending = false;
   const from = front;
   const to = back;
