@@ -505,3 +505,200 @@ it('respects an explicit denial even for a prefetched response', async () => {
   expect(fetch).toHaveBeenCalledTimes(2);
   await engine.stop();
 });
+
+/** The iOS app ships this bridge. No WKWebView player or timer drives this clock. */
+function avPlayer(audioRouteRevision = vi.fn(async () => 7)) {
+  const { fetch } = nativeAudio();
+  const listeners = new Set<(e: object) => void>();
+  const send = vi.fn(async (_params: Record<string, unknown>) => {});
+  vi.stubGlobal('bitchordIOS', {
+    audio: send,
+    audioRouteRevision,
+    onAudio(listener: (e: object) => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  const audio = document.createElement('audio');
+  const engine = new YouTubeEngine(audio);
+  const lastLoad = () => send.mock.calls.map(([params]) => params).filter((p) => p.action === 'load').at(-1);
+  const notify = (event: string, details = {}) => {
+    for (const listener of listeners) listener({ id: lastLoad()?.id, event, duration: 45798, position: 0, paused: false, ...details });
+  };
+  return { engine, audio, send, fetch, lastLoad, notify, listeners };
+}
+
+it('uses AVPlayer for the entire song and syncs its clock after a long web suspension', async () => {
+  const { engine, audio, send, lastLoad, notify, listeners } = avPlayer();
+  const started = engine.load('withavplay1', { routeRevision: Promise.resolve(7) });
+  await vi.waitFor(() => expect(lastLoad()).toMatchObject({ url: playlist, position: 0, autoplay: true, routeRevision: 7 }));
+  expect(session.configure).not.toHaveBeenCalled();
+  expect(session.loadFile).not.toHaveBeenCalled();
+  notify('ready');
+  notify('playing');
+  await started;
+  expect(audio.src).toBe('');
+  const previous = vi.fn(() => audio.currentTime);
+  audio.addEventListener('previous', previous);
+  notify('previous', { position: 95 });
+  expect(previous.mock.results[0]?.value).toBeCloseTo(95, 1);
+  notify('playing', { position: 128 });
+  expect(audio.currentTime).toBeCloseTo(128, 1);
+  expect(send).toHaveBeenCalledOnce();
+  const ended = vi.fn();
+  audio.addEventListener('ended', ended);
+  notify('ended', { position: 45798, paused: true });
+  notify('ended', { position: 45798, paused: true });
+  expect(ended).toHaveBeenCalledOnce();
+  await engine.stop();
+  expect(listeners).toHaveLength(0);
+});
+
+it('ignores the old AVPlayer clock, pause and errors after a replacement and honors a paused restore', async () => {
+  const { engine, audio, send, lastLoad, notify } = avPlayer();
+  const first = engine.load('withavplay2');
+  await vi.waitFor(() => expect(lastLoad()).toBeDefined());
+  const old = lastLoad()!.id;
+  notify('playing');
+  await first;
+  const second = engine.load('withavplay3', { autoplay: false, startSec: 1800 });
+  await vi.waitFor(() => expect(lastLoad()).toMatchObject({ autoplay: false, position: 1800 }));
+  expect(send).toHaveBeenCalledWith({ action: 'stop', id: old });
+  notify('error', { id: old, status: 403 });
+  notify('ready', { position: 1800, paused: true });
+  await second;
+  notify('playing', { id: old, position: 132 });
+  expect(audio.paused).toBe(true);
+  expect(audio.currentTime).toBe(1800);
+  audio.currentTime = 93;
+  notify('time', { position: 1801 });
+  expect(audio.currentTime).toBe(93);
+  notify('seeked', { position: 93, paused: true });
+  await audio.play();
+  notify('playing', { position: 93 });
+  audio.pause();
+  await audio.play();
+  notify('pause', { position: 93, paused: true, revision: 2 });
+  expect(audio.paused).toBe(false);
+  notify('playing', { position: 93 });
+  audio.pause();
+  notify('pause', { position: 94, paused: true });
+  expect(audio.currentTime).toBe(94);
+  expect(audio.paused).toBe(true);
+  await engine.stop();
+});
+
+it('retains the native playhead on an access refusal and never automatically requests another URL', async () => {
+  const { engine, fetch, lastLoad, notify } = avPlayer();
+  engine.onFatal = vi.fn();
+  const started = engine.load('withavplay4');
+  await vi.waitFor(() => expect(lastLoad()).toBeDefined());
+  notify('playing');
+  await started;
+  notify('error', { status: 403, position: 68.5 });
+  expect(engine.onFatal).toHaveBeenCalledWith('withavplay4', expect.stringContaining('HTTP 403'), false, 68.5);
+  expect(session.guest.actions.execute).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it.each(['button', 'route', 'remote resume'])('honors %s while obtaining a fresh AVPlayer URL', async (source) => {
+  const { engine, audio, lastLoad, notify } = avPlayer();
+  const started = engine.load('withavplay5');
+  await vi.waitFor(() => expect(lastLoad()).toBeDefined());
+  const id = lastLoad()!.id;
+  notify('playing');
+  await started;
+  const response = await session.guest.actions.execute.mock.results[0]!.value;
+  let finish!: () => void;
+  session.guest.actions.execute.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(response); }));
+  engine.onRecovered = vi.fn();
+  notify('error', { position: 72 });
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  if (source === 'button') audio.pause();
+  else notify('pause', { position: 72, paused: true });
+  const resume = source === 'remote resume';
+  if (resume) {
+    const next = vi.fn();
+    const previous = vi.fn();
+    audio.addEventListener('next', next);
+    audio.addEventListener('previous', previous);
+    notify('next', { position: 72 });
+    notify('previous', { position: 72 });
+    expect(next).toHaveBeenCalledOnce();
+    expect(previous).toHaveBeenCalledOnce();
+    notify('resume', { position: 72 });
+    expect(audio.paused).toBe(false);
+  }
+  finish();
+  await vi.waitFor(() => expect(lastLoad()?.id).not.toBe(id));
+  expect(lastLoad()).toMatchObject({ position: 72, autoplay: resume });
+  notify(resume ? 'playing' : 'ready', { position: 72, paused: !resume });
+  await vi.waitFor(() => expect(engine.onRecovered).toHaveBeenCalledOnce());
+  expect(audio.paused).toBe(!resume);
+  await engine.stop();
+});
+
+it('detaches the old AVPlayer immediately when selecting a song whose lookup is still pending', async () => {
+  const { engine, audio, lastLoad, notify } = avPlayer();
+  const started = engine.load('withavplay6');
+  await vi.waitFor(() => expect(lastLoad()).toBeDefined());
+  const id = lastLoad()!.id;
+  notify('playing');
+  await started;
+  const ended = vi.fn();
+  audio.addEventListener('ended', ended);
+  const next = engine.load('withavplay7');
+  notify('ended', { id, paused: true });
+  expect(ended).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(lastLoad()?.id).not.toBe(id));
+  notify('playing');
+  await next;
+  await engine.stop();
+});
+
+it('attaches a restarted page to the same AVPlayer and preserves control ordering', async () => {
+  const { engine, audio, send, notify } = avPlayer();
+  const source = { id: 'still-here', videoId: 'withavplay1', revision: 3 };
+  engine.attachNative({ ...source, client: 'VISIONOS', signed: false, duration: 210, position: 63, paused: false });
+  expect(send).toHaveBeenCalledWith({ action: 'attach', id: source.id });
+  notify('playing', { ...source, position: 68 });
+  expect(audio.currentTime).toBeCloseTo(68, 1);
+  audio.pause();
+  expect(send).toHaveBeenCalledWith({ action: 'pause', id: source.id, revision: 4 });
+  notify('playing', source);
+  expect(audio.paused).toBe(true);
+  await audio.play();
+  notify('pause', { ...source, revision: 5, paused: true });
+  expect(audio.paused).toBe(true);
+  await engine.stop();
+});
+
+it('keeps the same output route across automatic retries even when no player exists between them', async () => {
+  let route = 7;
+  const { engine, audio, notify, lastLoad } = avPlayer(vi.fn(async () => route));
+  const paused = vi.fn();
+  audio.addEventListener('pause', paused);
+  const started = engine.load('routeloss01');
+  await vi.waitFor(() => expect(lastLoad()).toBeDefined());
+  notify('playing');
+  await started;
+  vi.useFakeTimers();
+  engine.onRecovered = vi.fn();
+  notify('error', { position: 62 });
+  await vi.advanceTimersByTimeAsync(50);
+  const firstRetry = lastLoad();
+  expect(firstRetry).toMatchObject({ position: 62, routeRevision: 7 });
+  notify('error', { position: 62 });
+  await vi.advanceTimersByTimeAsync(50);
+  route = 8; // Headphones are removed during backoff, without an active item to pause.
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(lastLoad()?.id).not.toBe(firstRetry?.id);
+  expect(lastLoad()).toMatchObject({ position: 62, routeRevision: 7 });
+  expect(paused).not.toHaveBeenCalled();
+  notify('ready', { position: 62, paused: true });
+  expect(paused).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(engine.onRecovered).toHaveBeenCalledOnce();
+  expect(audio.paused).toBe(true);
+  await engine.stop();
+});

@@ -125,9 +125,45 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(answer?.hasPrefix("200 https://music.youtube.com/") == true, answer ?? "no answer")
     }
 
+    func testRetrySameSongSearch() async throws {
+        // A successful HTTP response can still contain no songs. Preserve
+        // the query and make the very next explicit submission a real fetch.
+        controller.webView.load(URLRequest(url: URL(string: "bitchord://app/search?retry=1")!))
+        try await waitFor("location.search === '?retry=1' && !!document.querySelector('input[type=search]')", timeout: 30)
+        _ = try await evaluate("""
+            const original = window.fetch;
+            window.attempts = 0;
+            window.fetch = async (input, init) => {
+              const url = new URL(input.url ?? input, location.href);
+              if (url.pathname !== '/youtubei/v1/search' || !String(init?.body).includes('노래 재시도'))
+                return original(input, init);
+              const count = ++window.attempts;
+              if (count === 1) return new Response('', {status: 503});
+              const video = {videoRenderer: {videoId: 'testsearch1', title: {simpleText: '다시 찾은 곡'},
+                             thumbnail: {thumbnails: []}, ownerText: {runs: [{text: '테스트'}]}}};
+              const section = {itemSectionRenderer: {contents: count === 2 ? [] : [video]}};
+              return Response.json({contents: {sectionListRenderer: {contents: [section]}}});
+            };
+            const input = document.querySelector('input[type=search]');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '노래 재시도');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+            """)
+        let submit = "document.querySelector('form[role=search]').requestSubmit(); return true"
+        _ = try await evaluate(submit)
+        try await waitFor("window.attempts === 1 && !!document.querySelector('[role=alert]')", timeout: 8)
+        _ = try await evaluate(submit)
+        try await waitFor("window.attempts === 2 && document.body.innerText.includes('No results')", timeout: 8)
+        _ = try await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Try Again').click(); return true")
+        try await waitFor("window.attempts === 3 && document.body.innerText.includes('다시 찾은 곡')", timeout: 8)
+        let query = try await evaluate("return document.querySelector('input[type=search]').value") as? String
+        XCTAssertEqual(query, "노래 재시도")
+    }
+
+
     func testYouTubeDiscovery() async throws {
         controller.webView.load(URLRequest(url: URL(string: "bitchord://app/search")!))
-        try await waitFor("location.pathname === '/search' && !!document.querySelector('input[type=search]')", timeout: 30)
+        try await waitFor("location.pathname === '/search' && !location.search && !!document.querySelector('input[type=search]')", timeout: 30)
         _ = try await evaluate("""
             const input = document.querySelector('input[type=search]');
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '아이유 밤편지');
@@ -188,13 +224,15 @@ final class SmokeTests: XCTestCase {
         controller.webView.load(URLRequest(url: URL(string: "bitchord://app/debug")!))
         try await waitFor("location.pathname === '/debug' && document.readyState === 'complete'", timeout: 60)
         try await waitFor("!!document.querySelector('[data-testid=track-log]') && !!document.querySelector('li button code')", timeout: 30)
-        // The deck's audio element isn't in the DOM. Capture it for this
-        // test only, leaving the actual WebKit play call intact.
+        // Observe the native clock independently of the UI. No web media
+        // element should start a second copy of the same song.
         _ = try await evaluate("""
+            window.nativeEvents = [];
+            window.stopObservingAudio = window.bitchordIOS.onAudio(e => nativeEvents.push(e));
+            window.webAudioStarted = false;
             const play = HTMLAudioElement.prototype.play;
             HTMLAudioElement.prototype.play = function () {
-              delete HTMLAudioElement.prototype.play;
-              window.testAudio = this;
+              window.webAudioStarted = true;
               return play.call(this);
             };
             document.querySelector('li button code').closest('button').click();
@@ -223,21 +261,31 @@ final class SmokeTests: XCTestCase {
             let start = try await evaluate("return \(position)") as? Double ?? -1
             XCTAssertGreaterThanOrEqual(start, 0)
             try await waitFor("\(position) >= \(start + 2)", timeout: 15)
-            // A transient empty range must not freeze native playback until
-            // the next JS callback. iOS can suspend the page before then.
-            let rate = try await evaluate("""
-                const audio = window.testAudio;
-                Object.defineProperty(audio, 'buffered', { configurable: true, value: { length: 0 } });
-                try {
-                  audio.dispatchEvent(new Event('progress'));
-                  return audio.playbackRate;
-                } finally {
-                  delete audio.buffered;
-                  delete window.testAudio;
-                }
-                """) as? Double
-            XCTAssertEqual(rate, 1, "A buffer update must leave iOS in control of the playback clock")
-            _ = try await evaluate("document.querySelector('button[aria-label=\"Pause\"]')?.click(); return true")
+            let advanced = try await evaluate("""
+                return nativeEvents.some(e => e.event === 'playing') &&
+                    nativeEvents.some(e => e.event === 'time' && e.position >= 1) &&
+                    !window.webAudioStarted;
+                """) as? Bool
+            XCTAssertEqual(advanced, true, "AVPlayer must own the clock while the web view shows the same progress")
+            // Drive the process-termination delegate and load the page again.
+            // The original player should still be advancing behind the new UI.
+            let before = try await evaluate("return nativeEvents.at(-1).id") as? String
+            try await waitFor("!!localStorage.getItem('bitchord:ios:queue')", timeout: 5)
+            controller.webViewWebContentProcessDidTerminate(controller.webView)
+            let pause = "document.querySelector('button[aria-label=\"Pause\"]')"
+            try await waitFor("!window.nativeEvents && !!\(pause)", timeout: 15)
+            _ = try await evaluate("""
+                window.nativeEvents = [];
+                window.stopObservingAudio = window.bitchordIOS.onAudio(e => nativeEvents.push(e));
+                return true;
+                """)
+            try await waitFor("nativeEvents.some(e => e.event === 'time' && e.position >= \(start + 2))", timeout: 10)
+            let after = try await evaluate("return nativeEvents.at(-1).id") as? String
+            XCTAssertNotNil(before)
+            XCTAssertEqual(before, after)
+            _ = try await evaluate("\(pause).click(); return true")
+            try await waitFor("nativeEvents.some(e => e.event === 'pause')", timeout: 5)
+            _ = try await evaluate("stopObservingAudio(); return true")
             return
         }
         // Only the bot check is about this machine; any other refusal is a finding.
@@ -268,9 +316,9 @@ final class SmokeTests: XCTestCase {
     }
 
     /// Runs a function body in the page's world (or [world]) and returns its result.
-    private func evaluate(_ body: String, in world: WKContentWorld = .page) async throws -> Any? {
+    private func evaluate(_ body: String, in world: WKContentWorld? = nil) async throws -> Any? {
         try await withCheckedThrowingContinuation { continuation in
-            controller.webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: world) { result in
+            controller.webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: world ?? .page) { result in
                 switch result {
                 case let .success(value): continuation.resume(returning: value)
                 case let .failure(error): continuation.resume(throwing: error)

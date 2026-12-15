@@ -1,10 +1,11 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { History } from 'lucide-react';
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router';
 import { searchAddons } from '@/addons/resolve';
 import { addonName, ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { TrackList } from '@/components/music/TrackList';
+import { SearchConnectionError } from '@/playback/youtube/innertube';
 import { config } from '@/config';
 import type { Track } from '@/data/music/types';
 import { PrefetchLink } from '@/components/PrefetchLink';
@@ -248,27 +249,41 @@ function YouTubeLanding({ onSearch }: { onSearch: (text: string) => void }) {
 
 const filters = { video: 'Songs', playlist: 'Playlists', catalog: 'Artists & Albums' };
 type SearchFilter = keyof typeof filters;
+type ResultPage = Paged<(Track | MusicItem)[]>;
+type ResultQuery = { state: { data: InfiniteData<ResultPage> | undefined; error: unknown } };
+const hasResults = (data?: InfiniteData<ResultPage>) => data?.pages.some((page) => page.data.length > 0);
+const recoverSearch = ({ state }: ResultQuery) =>
+  !hasResults(state.data) && state.error instanceof SearchConnectionError;
+const youtubeKey = (filter: 'video' | 'playlist', query: string) => ['music', 'youtube-search', filter, query];
 
 function YouTubeResults({ query, filter }: { query: string; filter: 'video' | 'playlist' }) {
-  const { ready } = useYouTubeReady();
   const search = useInfiniteQuery({
-    queryKey: ['music', 'youtube-search', filter, query],
-    enabled: ready,
-    initialPageParam: null as Paged<(Track | MusicItem)[]>['next'],
-    queryFn: async ({ pageParam }): Promise<Paged<(Track | MusicItem)[]>> => {
+    queryKey: youtubeKey(filter, query),
+    // These public searches use URLSession even if the page missed the
+    // online event or the account bridge is still waking up.
+    networkMode: 'always',
+    retry: false,
+    refetchOnWindowFocus: recoverSearch,
+    refetchOnReconnect: recoverSearch,
+    initialPageParam: null as ResultPage['next'],
+    queryFn: async ({ pageParam }): Promise<ResultPage> => {
       if (pageParam) return pageParam();
       return filter === 'video' ? searchYouTubeVideos(query) : searchYouTubePlaylists(query);
     },
     getNextPageParam: (last) => last.next,
-    staleTime: 10 * 60_000,
+    staleTime: ({ state }: ResultQuery) => hasResults(state.data) ? 10 * 60_000 : 0,
   });
-  if (search.isError && !search.data) return <LoadError error={search.error} onRetry={() => void search.refetch()} />;
-  if (!search.data) return <ShelfSkeleton kind={filter === 'video' ? 'tracks' : 'square'} />;
-  const items = uniqueById(search.data.pages.flatMap((page) => page.data));
+  const items = uniqueById(search.data?.pages.flatMap((page) => page.data) ?? []);
+  if (!items.length && !search.isFetchNextPageError) {
+    if (search.isFetching) return <ShelfSkeleton kind={filter === 'video' ? 'tracks' : 'square'} />;
+    if (search.isError) return <LoadError error={search.error} onRetry={() => void search.refetch()} />;
+  }
   return (
     <section className="mt-3" aria-label={filters[filter]}>
-      {!items.length ? <EmptyState title="No results" detail={`Try another search for “${query}”.`} />
-        : filter === 'video' ? (
+      {!items.length ? (
+        <EmptyState title="No results" detail={`Try another search for “${query}”.`}
+          onRetry={search.hasNextPage || search.isFetchNextPageError ? undefined : () => void search.refetch()} />
+      ) : filter === 'video' ? (
           // One tap plays that upload, followed by its radio, not every version of the song.
           <TrackList tracks={items.filter((item) => 'videoId' in item)} variant="playlist" />
         ) : (
@@ -307,6 +322,7 @@ function ScopePicker({ scope, onChange }: { scope: 'music' | 'addons'; onChange:
 /** Search (report §6): a sticky bar with the field, then categories or grouped results. */
 export default function SearchPage() {
   const { missing } = useYouTubeReady();
+  const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const query = params.get('q')?.trim() ?? '';
   const type = params.get('type');
@@ -317,6 +333,13 @@ export default function SearchPage() {
   const submit = (q: string) => {
     if (config.ios) {
       recordSearch(q);
+      // Replacing the same URL doesn't rerun a failed or cached empty search.
+      if (q && q === query && filter !== 'catalog') {
+        const queryKey = youtubeKey(filter, q);
+        if (!hasResults(client.getQueryData<InfiniteData<ResultPage>>(queryKey))) {
+          void client.refetchQueries({ queryKey, exact: true, type: 'active' }, { cancelRefetch: false });
+        }
+      }
       setParams(q ? { q, type: filter } : {}, { replace: q === query });
     } else setSearch(q);
   };

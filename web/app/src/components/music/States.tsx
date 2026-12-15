@@ -35,11 +35,12 @@ export function LoadError({ error, onRetry }: { error: unknown; onRetry: () => v
   );
 }
 
-export function EmptyState({ title, detail }: { title: string; detail?: string }) {
+export function EmptyState({ title, detail, onRetry }: { title: string; detail?: string; onRetry?: () => void }) {
   return (
     <div className={stateStyles.state}>
       <p role="status" className={stateStyles.title}>{title}</p>
       {detail && <p className={stateStyles.detail}>{detail}</p>}
+      {onRetry && <button className={stateStyles.button} onClick={onRetry}>Try Again</button>}
     </div>
   );
 }

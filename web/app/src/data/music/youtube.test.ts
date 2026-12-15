@@ -114,6 +114,22 @@ describe('YouTube WEB on iOS', () => {
     expect(search).toHaveBeenLastCalledWith('밤편지', { type: 'video' });
   });
 
+  it('distinguishes a YouTube confirmation prompt from a genuinely empty search', async () => {
+    const prompt = new YTNodes.BackgroundPromo({
+      title: { runs: [{ text: 'Confirm your age' }] },
+      bodyText: { runs: [{ text: 'These results may be inappropriate for some users.' }] },
+      icon: { iconType: 'EMPTY_SEARCH' },
+      ctaButton: { buttonRenderer: { text: { runs: [{ text: 'Sign in' }] } } },
+    });
+    const empty = new YTNodes.BackgroundPromo({
+      title: { runs: [{ text: 'No results found' }] }, icon: { iconType: 'EMPTY_SEARCH' },
+    });
+    search.mockResolvedValueOnce({ results: [prompt] }).mockResolvedValueOnce({ results: [empty] });
+    await expect(searchYouTubeVideos('test')).rejects.toThrow('Confirm your age');
+    expect(search).toHaveBeenCalledTimes(1);
+    expect((await searchYouTubeVideos('none')).data).toEqual([]);
+  });
+
   it('keeps Korean suggestions intact and never offers broken or duplicate completions', async () => {
     getSearchSuggestions.mockResolvedValue(['아이유 밤편지', '아이유 밤편지', '아이유 �']);
     expect((await fetchSuggestions('아이유')).queries).toEqual([{ text: '아이유 밤편지', typed: '아이유', rest: ' 밤편지' }]);

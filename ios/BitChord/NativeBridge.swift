@@ -80,7 +80,7 @@ final class BridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
     }
 }
 
-/// The page's world (`bitchordPage`): only the hold between tracks.
+/// The page's world (`bitchordPage`): audio playback, temporary holds and network state.
 final class PageHandler: NSObject, WKScriptMessageHandlerWithReply {
     private weak var controller: WebViewController?
 
@@ -110,6 +110,17 @@ final class PageHandler: NSObject, WKScriptMessageHandlerWithReply {
             case "release":
                 controller?.hold.release()
                 replyHandler(NSNull(), nil)
+            case "audioRouteRevision":
+                replyHandler(controller?.audioPlayer.routeRevision ?? -1, nil)
+            case "detachedAudio":
+                replyHandler(controller?.audioPlayer.detachedAudio() as Any? ?? NSNull(), nil)
+            case "audio":
+                guard let controller else { return replyHandler(nil, "The app is closing.") }
+                do {
+                    replyHandler(try controller.audioPlayer.handle(params), nil)
+                } catch {
+                    replyHandler(nil, error.localizedDescription)
+                }
             case "network":
                 replyHandler(controller?.network.state ?? [:], nil)
             default:

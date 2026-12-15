@@ -12,6 +12,7 @@ const subscribe = vi.fn((_listener: (state: unknown, prev: unknown) => void) => 
 vi.mock('@/config', () => ({ config: { ios: true } }));
 vi.mock('@/data/music/deviceHistory', () => ({ recordPlay }));
 vi.mock('@/state/player', () => ({
+  reconnectIosAudio: async () => {},
   getCanonicalOrder: () => null,
   getShownPlayhead: () => null,
   restoreLastPlayback: (args: { track: unknown; positionSec: number }) => restoreLastPlayback(args),
