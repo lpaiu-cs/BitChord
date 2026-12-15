@@ -1,5 +1,5 @@
 import { Search, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { config } from '@/config';
 import { useSuggestions } from '@/data/music/queries';
@@ -39,7 +39,9 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
     if (!isOpen && wasOpen) setOpen(false);
   }, []);
 
-  useEffect(() => setValue(initial), [initial]);
+  // Sync a route change before the field becomes interactive. A delayed
+  // mount effect could overwrite the first input with an empty query.
+  useLayoutEffect(() => setValue(initial), [initial]);
 
   const options: Option[] = [
     ...(suggestions.data?.queries ?? []).map((q) => ({ kind: 'query' as const, ...q })),
