@@ -8,17 +8,20 @@
 
 /* Begin PBXBuildFile section */
 		1AA8525AD28CDA45B04D385D /* NativeBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B3D5CA93FBDC0EF709A8881 /* NativeBridge.swift */; };
+		220ACD91C9F3BF599728E923 /* NativeAudioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCE34A62C2ADD73100F66545 /* NativeAudioTests.swift */; };
 		2368EA381147C34CA02CF08D /* CookieJar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CFD528B2C54A8A8D630CA06 /* CookieJar.swift */; };
 		3D25A512E32E075C99E181FD /* NetworkWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = E37CB58E4E00F79859097E72 /* NetworkWatch.swift */; };
 		44176610B16681180FCCBDBB /* NetProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FA9201C69E9A49C2A7332F0 /* NetProxy.swift */; };
 		62956E48F38D0D5A53AC8D97 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D21A4279040446F92F6D64E /* App.swift */; };
 		76FDC554938617754C629F58 /* BackgroundHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A743238931A1E385950100A /* BackgroundHold.swift */; };
+		9B4ED40055859F095B1B90A0 /* NativeNowPlaying.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AA783F5656C3407D0BA88EE /* NativeNowPlaying.swift */; };
 		9E49D64E233E699DC377D9A2 /* WebViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF005464381A8EA2F8391263 /* WebViewController.swift */; };
 		B21802BB377DA1259D254C9B /* Web in Resources */ = {isa = PBXBuildFile; fileRef = 3C493DE67A4C9101F6F33BD8 /* Web */; };
 		C20EF791B11DC19CA7996B31 /* AppSchemeHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91B2A0F985A8D4B0F4536FFE /* AppSchemeHandler.swift */; };
 		CAD696FBF4E7328FEC93D063 /* SmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA6F0C63CE0EEAE8C0942083 /* SmokeTests.swift */; };
 		DFED4D1D39289764C6D16981 /* KeyValueStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39238EB08D2746AE75ECA9DA /* KeyValueStore.swift */; };
 		F19A776E56FE0098B9E008D2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9B61E2AD63E1C484567D9281 /* Assets.xcassets */; };
+		F82750D5A8AA4DF481589B81 /* NativeAudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46CE675F364BBB78155A5CC0 /* NativeAudioPlayer.swift */; };
 		FECCD7400A437F38647F18E4 /* SheetBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EB13331E8341FB36DD12A4D /* SheetBrowser.swift */; };
 /* End PBXBuildFile section */
 
@@ -37,15 +40,18 @@
 		2D21A4279040446F92F6D64E /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		39238EB08D2746AE75ECA9DA /* KeyValueStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyValueStore.swift; sourceTree = "<group>"; };
 		3C493DE67A4C9101F6F33BD8 /* Web */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Web; path = BitChord/Web; sourceTree = SOURCE_ROOT; };
+		46CE675F364BBB78155A5CC0 /* NativeAudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAudioPlayer.swift; sourceTree = "<group>"; };
 		5CFD528B2C54A8A8D630CA06 /* CookieJar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookieJar.swift; sourceTree = "<group>"; };
 		69C2DE2ADC7F94A1B296E634 /* BitChord.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BitChord.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		6B3D5CA93FBDC0EF709A8881 /* NativeBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeBridge.swift; sourceTree = "<group>"; };
 		7A743238931A1E385950100A /* BackgroundHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundHold.swift; sourceTree = "<group>"; };
+		7AA783F5656C3407D0BA88EE /* NativeNowPlaying.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeNowPlaying.swift; sourceTree = "<group>"; };
 		8EB13331E8341FB36DD12A4D /* SheetBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetBrowser.swift; sourceTree = "<group>"; };
 		91B2A0F985A8D4B0F4536FFE /* AppSchemeHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSchemeHandler.swift; sourceTree = "<group>"; };
 		9B61E2AD63E1C484567D9281 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		CA6F0C63CE0EEAE8C0942083 /* SmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeTests.swift; sourceTree = "<group>"; };
 		D91BD7BB3E684CBBFBA695CC /* BitChordTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = BitChordTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		DCE34A62C2ADD73100F66545 /* NativeAudioTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAudioTests.swift; sourceTree = "<group>"; };
 		DF005464381A8EA2F8391263 /* WebViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewController.swift; sourceTree = "<group>"; };
 		E37CB58E4E00F79859097E72 /* NetworkWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkWatch.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -54,6 +60,7 @@
 		21B70D7050F800155D9F80D3 /* BitChordTests */ = {
 			isa = PBXGroup;
 			children = (
+				DCE34A62C2ADD73100F66545 /* NativeAudioTests.swift */,
 				CA6F0C63CE0EEAE8C0942083 /* SmokeTests.swift */,
 			);
 			path = BitChordTests;
@@ -68,7 +75,9 @@
 				7A743238931A1E385950100A /* BackgroundHold.swift */,
 				5CFD528B2C54A8A8D630CA06 /* CookieJar.swift */,
 				39238EB08D2746AE75ECA9DA /* KeyValueStore.swift */,
+				46CE675F364BBB78155A5CC0 /* NativeAudioPlayer.swift */,
 				6B3D5CA93FBDC0EF709A8881 /* NativeBridge.swift */,
+				7AA783F5656C3407D0BA88EE /* NativeNowPlaying.swift */,
 				1FA9201C69E9A49C2A7332F0 /* NetProxy.swift */,
 				E37CB58E4E00F79859097E72 /* NetworkWatch.swift */,
 				8EB13331E8341FB36DD12A4D /* SheetBrowser.swift */,
@@ -219,7 +228,9 @@
 				76FDC554938617754C629F58 /* BackgroundHold.swift in Sources */,
 				2368EA381147C34CA02CF08D /* CookieJar.swift in Sources */,
 				DFED4D1D39289764C6D16981 /* KeyValueStore.swift in Sources */,
+				F82750D5A8AA4DF481589B81 /* NativeAudioPlayer.swift in Sources */,
 				1AA8525AD28CDA45B04D385D /* NativeBridge.swift in Sources */,
+				9B4ED40055859F095B1B90A0 /* NativeNowPlaying.swift in Sources */,
 				44176610B16681180FCCBDBB /* NetProxy.swift in Sources */,
 				3D25A512E32E075C99E181FD /* NetworkWatch.swift in Sources */,
 				FECCD7400A437F38647F18E4 /* SheetBrowser.swift in Sources */,
@@ -231,6 +242,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				220ACD91C9F3BF599728E923 /* NativeAudioTests.swift in Sources */,
 				CAD696FBF4E7328FEC93D063 /* SmokeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

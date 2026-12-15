@@ -33,6 +33,12 @@ function resolve(input: string | URL): URL | null {
 /** What the page may ask of the app. */
 const app = {
   platform: 'ios' as const,
+  audio(params: Record<string, unknown>): Promise<void> {
+    return callNative(HANDLER, 'audio', params);
+  },
+  onAudio(listener: (data: unknown) => void) {
+    return onNative('audio.event', listener);
+  },
   /**
    * Keeps the app running for [seconds] while it's in the background, so the
    * next track can load between two songs: iOS suspends an app whose audio

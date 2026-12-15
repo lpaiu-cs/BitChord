@@ -3,8 +3,8 @@
  * (ios/BitChord/NativeBridge.swift).
  *
  * - Calls: a WKScriptMessageHandlerWithReply, so `postMessage` answers with a
- *   promise. Each world has its own handler name: the page's can only keep the
- *   app awake between tracks; the bridge's reaches cookies, storage and the
+ *   promise. Each world has its own handler name: the page's handles playback and
+ *   network state; the bridge's reaches cookies, storage and the
  *   sign-in sheets.
  * - Events: the native side calls `window.__bitchordNative(name, data)` in the
  *   world that subscribed.

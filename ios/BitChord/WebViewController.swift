@@ -26,6 +26,9 @@ final class WebViewController: UIViewController {
     let cookieJar = CookieJar()
     let store = KeyValueStore()
     let hold = BackgroundHold()
+    lazy var audioPlayer = NativeAudioPlayer(hold: hold) { [weak self] payload in
+        self?.emitToPage("audio.event", data: payload)
+    }
     let network = NetworkWatch()
     private(set) lazy var sheets = SheetBrowser(presenter: self, cookieJar: cookieJar)
     private var themeObservation: NSKeyValueObservation?
@@ -149,7 +152,10 @@ final class WebViewController: UIViewController {
 
     @objc private func cameToForeground() {
         hold.release()
-        guard let url = reloadOnForeground else { return }
+        guard let url = reloadOnForeground else {
+            audioPlayer.sync()
+            return
+        }
         reloadOnForeground = nil
         webView.load(URLRequest(url: url))
     }
@@ -211,11 +217,18 @@ extension WebViewController: WKNavigationDelegate {
         download.delegate = self
     }
 
+    // A full navigation replaces the JS queue and its listeners. A route
+    // change inside the single-page app must leave playback alone.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        audioPlayer.reset()
+    }
+
     /// WebKit ended the page's process (memory pressure, usually in the
     /// background). The page it was on loads again, with the queue it keeps
     /// (web/app/src/iosPlaybackSync.ts); in the background, only once the app
     /// is back on screen, rather than start a page iOS would end again.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        audioPlayer.reset()
         var url = Self.startURL
         if let last = webView.url, last.scheme == Self.scheme, !last.path.hasPrefix(AppSchemeHandler.netPath) { url = last }
         if UIApplication.shared.applicationState == .background {
