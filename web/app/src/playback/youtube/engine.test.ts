@@ -528,6 +528,36 @@ function avPlayer(audioRouteRevision = vi.fn(async () => 7)) {
   return { engine, audio, send, fetch, lastLoad, notify, listeners };
 }
 
+it('applies only the last seek while resolving a long playlist video and resets the outgoing clock', async () => {
+  const { engine, audio, lastLoad, notify, send } = avPlayer();
+  const first = engine.load('longseekto1');
+  await vi.waitFor(() => expect(lastLoad()).toBeDefined());
+  notify('playing', { position: 138, duration: 200 });
+  await first;
+  const next = engine.load('longseekto2', { startSec: 8 });
+  expect(audio.currentTime).toBe(8);
+  expect(audio.duration).toBe(0);
+  audio.currentTime = 550;
+  audio.currentTime = 1242;
+  expect(audio.currentTime).toBe(1242);
+  expect(send.mock.calls.some(([params]) => params.action === 'seek')).toBe(false);
+  await vi.waitFor(() => expect(lastLoad()).toMatchObject({ videoId: 'longseekto2', position: 1242 }));
+  notify('playing', { position: 1242, duration: 2484 });
+  await next;
+  await engine.stop();
+});
+
+it('discards pending seeks on a different selection', async () => {
+  const { engine, audio, lastLoad, notify } = avPlayer();
+  engine.native!.select(true);
+  audio.currentTime = 1242;
+  const selected = engine.load('skipseekto2');
+  await vi.waitFor(() => expect(lastLoad()).toMatchObject({ videoId: 'skipseekto2', position: 0 }));
+  notify('playing');
+  await selected;
+  await engine.stop();
+});
+
 it('uses AVPlayer for the entire song and syncs its clock after a long web suspension', async () => {
   const { engine, audio, send, lastLoad, notify, listeners } = avPlayer();
   const started = engine.load('withavplay1', { routeRevision: Promise.resolve(7) });

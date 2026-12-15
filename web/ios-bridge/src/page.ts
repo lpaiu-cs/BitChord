@@ -39,6 +39,9 @@ const app = {
   audioRouteRevision(): Promise<number> {
     return callNative(HANDLER, 'audioRouteRevision');
   },
+  sleepTimer(params?: { endsAt: number | null; afterTrack: boolean }): Promise<unknown> {
+    return callNative(HANDLER, 'sleepTimer', params);
+  },
   detachedAudio(): Promise<unknown> {
     return callNative(HANDLER, 'detachedAudio');
   },

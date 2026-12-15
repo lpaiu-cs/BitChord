@@ -316,7 +316,7 @@ export class YouTubeEngine {
     this.abandonTrack();
     if (this.native) {
       this.routeRevision = routeRevision ?? audioBridge()?.audioRouteRevision?.().catch(() => -1);
-      if (!recovering) this.native.select(autoplay);
+      if (!recovering) this.native.select(autoplay, startSec);
     }
     const started = performance.now();
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);

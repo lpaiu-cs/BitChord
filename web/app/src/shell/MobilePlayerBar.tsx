@@ -3,7 +3,7 @@ import { useRef } from 'react';
 import { ForwardIcon, PlayPauseIcon } from '@/components/icons/Transport';
 import { Artwork } from '@/components/music/Artwork';
 import { PillLoader } from '@/components/PillLoader';
-import { usePlayer } from '@/state/player';
+import { hasNextTrack, usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { preloadFullScreenPlayer } from './fullScreenLoader';
 import { useScrubber } from './useScrubber';
@@ -23,7 +23,7 @@ export function MobilePlayerBar() {
   const loading = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
   // Why a track stopped: the pill's LCD says it on wider screens, and this bar is all a phone has.
   const error = usePlayer((s) => (s.status === 'error' ? s.error : null));
-  const hasNext = usePlayer((s) => s.index + 1 < s.queue.length || s.repeat !== 'off' || (s.autoplay && s.index >= 0));
+  const hasNext = usePlayer(hasNextTrack);
   const nextPulse = usePlayer((s) => s.nextPulse);
   const fullScreenClosed = useUi((s) => s.fullScreenPhase === 'closed');
   // The drawer's last rows (sign-in, Settings) sit where the bar is, and the

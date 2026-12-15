@@ -258,7 +258,61 @@ async function isFirstRun(): Promise<boolean> {
   }
 }
 
+// WebKit can leave an IndexedDB open request blocked by another web
+// process. Treat storage as optional and stop waiting on it for this client.
+function iosCache(cache: Types.ICache, signal: AbortSignal): Types.ICache {
+  let available = true;
+  async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
+    if (!available || signal.aborted) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const limit = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Cache wait expired')), 1_200);
+      });
+      return await Promise.race([work(), limit]);
+    } catch {
+      available = false;
+      trackLog.w('Continuing without the iOS playback cache.');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return {
+    cache_dir: cache.cache_dir,
+    get: (key) => attempt(() => cache.get(key)),
+    set: (key, value) => attempt(() => cache.set(key, value)),
+    remove: (key) => attempt(() => cache.remove(key)),
+  };
+}
+
+// Startup precedes the player request and AVPlayer's own deadline. Both
+// warm-up and Play share this promise. A timeout releases it for manual
+// retry, even if WebKit never answers the import, storage or fetch request.
 async function create(fetch: typeof globalThis.fetch = simpleRequestFetch): Promise<Innertube> {
+  if (!config.ios) return connect(fetch);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('YouTube session timed out. Check your connection and try again.'));
+      controller.abort();
+    }, 15_000);
+  });
+  // The client retains this function. Later music and player requests
+  // must use their own cancellation signals, not the startup deadline.
+  const request: typeof globalThis.fetch = (input, init) => {
+    if (controller.signal.aborted) return Promise.reject(new DOMException('Session expired', 'AbortError'));
+    return timer === undefined ? fetch(input, init) : fetch(input, { ...init, signal: controller.signal });
+  };
+  try {
+    return await Promise.race([connect(request, controller.signal), limit]);
+  } finally {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+}
+
+async function connect(fetch: typeof globalThis.fetch, signal?: AbortSignal): Promise<Innertube> {
   const started = performance.now();
   const { Innertube, Platform, UniversalCache } = await import('youtubei.js/web');
 
@@ -271,13 +325,20 @@ async function create(fetch: typeof globalThis.fetch = simpleRequestFetch): Prom
     return new Function(`${data.output}\nreturn { ${properties.join(', ')} }`)();
   };
 
-  const firstRun = await isFirstRun();
+  // On iOS a pending database deletion can also block every subsequent
+  // open. Avoid both the database enumeration and destructive recovery.
+  const firstRun = !signal && await isFirstRun();
   try {
+    const cache = new UniversalCache(true);
     const yt = await Innertube.create({
-      cache: new UniversalCache(true),
+      cache: signal ? iosCache(cache, signal) : cache,
+      // Don't persist a generated fallback if iOS could not obtain a real
+      // session. Leave the original error visible for a deliberate retry.
+      fail_fast: config.ios,
       fetch,
       retrieve_player: true,
     });
+    if (signal?.aborted) throw new DOMException('Session expired', 'AbortError');
     const client = yt.session.context.client;
     trackLog.i(
       `InnerTube ready in ${Math.round(performance.now() - started)}ms ` +

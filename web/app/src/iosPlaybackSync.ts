@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { config } from '@/config';
+import { restoreIosSleepTimer } from '@/playback/sleepTimer';
 import { recordPlay } from '@/data/music/deviceHistory';
 import type { QueueEntry } from '@/playback/queue/timeline';
 import { getCanonicalOrder, getShownPlayhead, reconnectIosAudio, restoreLastPlayback, restoreQueue, usePlayer } from '@/state/player';
@@ -121,7 +122,7 @@ export function useIosPlaybackSync(): void {
       }
     }
     finishMigration(restored);
-    void reconnectIosAudio().catch(() => { /* The saved queue still works without a live player. */ });
+    void restoreIosSleepTimer().then(reconnectIosAudio).catch(() => { /* The saved queue still works without a live player. */ });
 
     let queueTimer: ReturnType<typeof setTimeout> | undefined;
     let heardEntry: string | undefined;

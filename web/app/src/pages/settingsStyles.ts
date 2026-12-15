@@ -40,7 +40,7 @@ export const settingsUi = {
   steps: 'mx-4 mt-2.5 list-decimal ps-[18px] type-body-tall text-secondary [&>li+li]:mt-1',
 
   /** Integration rows: a coloured app-icon square, the name, the state. */
-  integration: `${integration} grid-cols-[24px_minmax(0,1fr)_auto]`,
+  integration: `${integration} grid-cols-[24px_minmax(0,1fr)_auto] max-sm:grid-cols-[24px_minmax(0,1fr)] max-sm:gap-y-1 max-sm:[&>:first-child]:row-span-2 max-sm:[&>:last-child]:col-start-2 max-sm:[&>:last-child]:justify-between max-sm:[&>:last-child]:text-left max-sm:[&>:last-child]:min-w-0 max-sm:[&>:last-child]:wrap-anywhere`,
   /** An integration row without the icon square. */
   integrationPlain: `${integration} grid-cols-[minmax(0,1fr)_auto]`,
   integrationIcon: 'grid size-6 place-items-center rounded-[6px] text-white',
@@ -48,7 +48,7 @@ export const settingsUi = {
   /** Settings: an integration row that opens a page of its own. */
   linkRow: 'w-full cursor-pointer text-start hover:bg-quaternary',
   /** A row's own action, after its status (Connect, Disconnect). */
-  inlineButton: 'ml-2 rounded-[12px] bg-quaternary px-2.5 py-[3px] type-callout-emphasized text-primary disabled:opacity-50',
+  inlineButton: 'ml-2 max-sm:min-h-11 max-sm:shrink-0 rounded-[12px] bg-quaternary px-2.5 py-[3px] type-callout-emphasized text-primary disabled:opacity-50',
   inlineLink: 'text-key',
 
   switch: [

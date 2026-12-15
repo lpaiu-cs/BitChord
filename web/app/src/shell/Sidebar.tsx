@@ -31,6 +31,7 @@ import { AccountButton } from './AccountButton';
 import { usePhoneLayout } from './usePhoneLayout';
 import {
   getLastNonSettingsHref,
+  settingsReturnDelta,
   getLastSearchHref,
   isSettingsPath,
   scrollPageToTop,
@@ -300,7 +301,9 @@ export function Sidebar() {
               onClick={(e) => {
                 if (inSettings) {
                   e.preventDefault();
-                  navigate(getLastNonSettingsHref(), { state: { restoreScroll: true } });
+                  const delta = config.ios ? settingsReturnDelta() : undefined;
+                  if (delta !== undefined) void navigate(delta);
+                  else void navigate(getLastNonSettingsHref(), { replace: config.ios, state: { restoreScroll: true } });
                 }
                 close();
               }}

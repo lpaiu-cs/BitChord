@@ -26,6 +26,7 @@ vi.mock('./AccountButton', () => ({
   AccountButton: () => null,
 }));
 
+import { config } from '@/config';
 import { Sidebar } from './Sidebar';
 import { useUi } from '@/state/ui';
 import * as layout from './usePhoneLayout';
@@ -35,6 +36,7 @@ import {
   getSavedRouteScroll,
   recordLocation,
   resetNavigationMemory,
+  settingsReturnDelta,
   resolveScrollTopForNavigation,
   saveRouteScroll,
   useRouteMemoryAndScroll,
@@ -211,4 +213,25 @@ describe('navigationMemory', () => {
     expect(getLocationText()).toBe('/home');
     expect(host.querySelector<HTMLElement>('#scrollable-page')!.scrollTop).toBe(1180);
   });
+});
+
+it('closes nested iOS settings by popping to the original search result', () => {
+  const saved = window.history.state;
+  const ios = config.ios;
+  try {
+    Object.assign(config, { ios: true });
+    window.history.replaceState({ idx: 3 }, '');
+    recordLocation({ pathname: '/search', search: '?q=IU' });
+    window.history.replaceState({ idx: 4 }, '');
+    recordLocation({ pathname: '/settings' });
+    window.history.replaceState({ idx: 5 }, '');
+    recordLocation({ pathname: '/settings/account' });
+    expect(settingsReturnDelta()).toBe(-2);
+    expect(getLastNonSettingsHref()).toBe('/search?q=IU');
+    resetNavigationMemory();
+    expect(settingsReturnDelta()).toBeUndefined();
+  } finally {
+    Object.assign(config, { ios });
+    window.history.replaceState(saved, '');
+  }
 });

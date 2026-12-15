@@ -36,7 +36,7 @@ import {
   type Paged,
 } from './api';
 import { isLibrarySection, LIKED_MUSIC_PLAYLIST, type LibrarySection } from './library';
-import type { AlbumPage, BrowseLink, BrowsePage, HeaderInfo, PlaylistPage, Shelf, Track } from './types';
+import type { AlbumPage, BrowseLink, BrowsePage, HeaderInfo, PlaylistPage, SearchResults, Shelf, Track } from './types';
 
 // TanStack Query for every browse request (prompt §1: caching, dedupe,
 // retries). Browser requests wait for the extension. The iOS app can make
@@ -52,8 +52,16 @@ export const exploreQuery = () =>
   queryOptions({ queryKey: ['music', 'explore'], queryFn: fetchExplore, staleTime: STALE });
 export const categoriesQuery = () =>
   queryOptions({ queryKey: ['music', 'categories'], queryFn: fetchCategories, staleTime: 60 * 60_000 });
+// Only these shelves are visible in the iOS Artists & Albums tab.
+export const hasCatalogResults = (data?: SearchResults) => !!(data?.artists.length || data?.albums.length);
 export const searchQuery = (query: string) =>
-  queryOptions({ queryKey: ['music', 'search', query], queryFn: () => fetchCatalogSearch(query), staleTime: STALE });
+  queryOptions({
+    queryKey: ['music', 'search', query],
+    queryFn: () => fetchCatalogSearch(query),
+    staleTime: ({ state }) => config.ios && !hasCatalogResults(state.data) ? 0 : STALE,
+    // Catalog errors can include access refusals. Leave retries to the listener.
+    ...(config.ios ? { networkMode: 'always', retry: false, refetchOnReconnect: false } as const : {}),
+  });
 export const browseQuery = (link: BrowseLink) =>
   queryOptions({ queryKey: ['music', 'browse', link.browseId, link.params], queryFn: () => fetchBrowse(link), staleTime: STALE });
 
@@ -72,17 +80,39 @@ interface PlaylistChunk {
   tracks: Track[];
   next: (() => Promise<Paged<Track[]>>) | null;
 }
-type PlaylistPageParam = (() => Promise<Paged<Track[]>>) | null;
+type PlaylistPageParam = Paged<Track[]>['next'];
+
+// Scrolling and playback can request the same continuation, even after the
+// playlist screen unmounts. Cache a successful page on its own cursor, never
+// on the playlist id (a later visit may see a different order). Allow retry.
+function sharedPlaylistPage(next: PlaylistPageParam): PlaylistPageParam {
+  if (!next) return null;
+  let request: Promise<Paged<Track[]>> | undefined;
+  return () => request ??= Promise.resolve().then(next!).then(
+    (page) => {
+      // Release the full YouTube response captured by a consumed cursor.
+      next = null;
+      return { data: page.data, next: sharedPlaylistPage(page.next) };
+    },
+    (error) => {
+      request = undefined;
+      throw error;
+    },
+  );
+}
+
 export const playlistQuery = (id: string) =>
   infiniteQueryOptions({
     queryKey: ['music', 'playlist', id],
+    // Opening a playlist found by iOS search uses the same native network.
+    ...(config.ios ? { networkMode: 'always', retry: false } as const : {}),
     queryFn: async ({ pageParam }: { pageParam: PlaylistPageParam }): Promise<PlaylistChunk> => {
       if (pageParam) {
         const page = await pageParam();
         return { header: null, tracks: page.data, next: page.next };
       }
       const { page, more } = await fetchPlaylist(id);
-      return { header: page, tracks: page.tracks, next: more };
+      return { header: page, tracks: page.tracks, next: config.ios ? sharedPlaylistPage(more) : more };
     },
     initialPageParam: null as PlaylistPageParam,
     getNextPageParam: (last) => last.next ?? undefined,

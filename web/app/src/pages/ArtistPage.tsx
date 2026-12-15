@@ -133,9 +133,10 @@ function useLatestRelease(item: MusicItem): {
           playlist.data ??
           (ready && item.id ? await queryClient.ensureInfiniteQueryData(playlistQuery(item.id)) : null);
         const firstPage = data?.pages[0];
-        if (firstPage?.tracks.length) {
-          playList(firstPage.tracks, 0, {
+        if (data && firstPage?.tracks.length) {
+          playList(data.pages.flatMap((page) => page.tracks), 0, {
             source: { title: item.title, type: 'playlist', id: item.id },
+            more: data.pages.at(-1)?.next,
             fallbackArtwork: firstPage.header?.thumbnail ?? item.thumbnail,
             fallbackArtists: firstPage.header?.artists?.length ? firstPage.header.artists : item.artists,
           });

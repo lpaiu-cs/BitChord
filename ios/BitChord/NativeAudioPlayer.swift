@@ -33,6 +33,9 @@ final class NativeAudioPlayer {
         var state = "waiting"
         var heldAhead = false
         var started = false
+        // Keep the decision on the ended item for a page reattaching later.
+        var stoppedForSleep = false
+        var endedRouteRevision: Int?
         var extendedWait = false
 
         init(id: String, item: AVPlayerItem, position: Double, autoplay: Bool) {
@@ -77,7 +80,15 @@ final class NativeAudioPlayer {
     private var spare: Track?
     private var interruptionID: String?
     private var detachedID: String?
-    private(set) var routeRevision = 0
+    private var routeGeneration = 0
+    var routeRevision: Int {
+        // A new selection can arrive before a delayed alarm on wake.
+        expireSleepTimer()
+        return routeGeneration
+    }
+    private var sleepDeadline: Date?
+    private var sleepAlarm: Timer?
+    private var sleepAfterTrack = false
     private let center: NotificationCenter
     private var observers: [NSObjectProtocol] = []
     private lazy var controls = NativeNowPlaying { [weak self] in self?.remote($0, $1) }
@@ -89,7 +100,8 @@ final class NativeAudioPlayer {
         self.emit = emit
         self.center = center
         for name in [AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
-                     AVAudioSession.mediaServicesWereResetNotification, UIApplication.didEnterBackgroundNotification] {
+                     AVAudioSession.mediaServicesWereResetNotification, UIApplication.didEnterBackgroundNotification,
+                     UIApplication.significantTimeChangeNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 MainActor.assumeIsolated { self?.sessionChanged(note) }
             })
@@ -97,20 +109,82 @@ final class NativeAudioPlayer {
     }
 
     deinit {
+        sleepAlarm?.invalidate()
         observers.forEach(center.removeObserver)
+    }
+
+    // The WebKit process can be suspended or replaced while AVPlayer keeps
+    // playing. One timer belongs to this listening session, across URL
+    // refreshes and deck changes. A fresh app launch has no active timer.
+    func sleepTimer(_ params: [String: Any] = [:]) throws -> [String: Any] {
+        if !params.isEmpty {
+            guard let afterTrack = params["afterTrack"] as? Bool,
+                  params["endsAt"] is NSNull || params["endsAt"] is Double else { throw BridgeError.badParams("sleepTimer") }
+            let milliseconds = params["endsAt"] as? Double
+            if let milliseconds {
+                guard !afterTrack, milliseconds.isFinite, milliseconds > 0,
+                      milliseconds <= Date().addingTimeInterval(240 * 60).timeIntervalSince1970 * 1000
+                else { throw BridgeError.badParams("sleepTimer") }
+            }
+            clearSleepTimer()
+            sleepAfterTrack = afterTrack
+            if let milliseconds {
+                sleepDeadline = Date(timeIntervalSince1970: milliseconds / 1000)
+                scheduleSleepAlarm()
+            }
+        }
+        expireSleepTimer()
+        let milliseconds = sleepDeadline.map { ($0.timeIntervalSince1970 * 1000).rounded() }
+        return ["afterTrack": sleepAfterTrack, "endsAt": milliseconds as Any? ?? NSNull()]
+    }
+
+    private func scheduleSleepAlarm() {
+        sleepAlarm?.invalidate()
+        guard let sleepDeadline else { return }
+        let alarm = Timer(fire: sleepDeadline, interval: 0, repeats: false) { [weak self] alarm in
+            MainActor.assumeIsolated {
+                guard let self, self.sleepAlarm === alarm else { return }
+                self.expireSleepTimer()
+                // The wall clock may have moved backwards.
+                if self.sleepDeadline != nil { self.scheduleSleepAlarm() }
+            }
+        }
+        sleepAlarm = alarm
+        RunLoop.main.add(alarm, forMode: .common)
+    }
+
+    private func clearSleepTimer() {
+        sleepAlarm?.invalidate()
+        sleepAlarm = nil
+        sleepDeadline = nil
+        sleepAfterTrack = false
+    }
+
+    private func expireSleepTimer() {
+        guard let sleepDeadline, sleepDeadline <= Date() else { return }
+        clearSleepTimer()
+        // A URL selected before the deadline can arrive after it. As on
+        // headphone removal, only a new play request can start that load.
+        routeGeneration += 1
+        interruptionID = nil
+        if let active {
+            if active.state == "ended" { active.stoppedForSleep = true }
+            pause(active)
+        }
     }
 
     // A web process can go away independently of the app and AVPlayer.
     // Only keep a song which actually started. A partially prepared second
     // deck has no owner after the page disappears.
     func pageTerminated() {
-        guard let track = active, track.started, !track.videoId.isEmpty else { return reset() }
+        guard let track = active, track.started, !track.videoId.isEmpty else { return resetDecks() }
         spare = nil
         detachedID = track.id
         controls.enableQueue(false)
     }
 
     func detachedAudio() -> [String: Any]? {
+        expireSleepTimer()
         guard let track = active, track.id == detachedID else { return nil }
         track.sample()
         return ["id": track.id, "videoId": track.videoId, "revision": track.revision,
@@ -119,6 +193,11 @@ final class NativeAudioPlayer {
     }
 
     func reset() {
+        clearSleepTimer()
+        resetDecks()
+    }
+
+    private func resetDecks() {
         detachedID = nil
         active = nil
         spare = nil
@@ -128,6 +207,7 @@ final class NativeAudioPlayer {
     }
 
     func sync() {
+        expireSleepTimer()
         guard let track = active, track.ready || track.state == "error" else { return }
         if track.state == "error" {
             send(track, "error")
@@ -163,16 +243,17 @@ final class NativeAudioPlayer {
                               userInfo: [NSLocalizedDescriptionKey: "Invalid audio command."])
         guard let action = params["action"] as? String, let id = params["id"] as? String,
               !id.isEmpty, id.utf8.count <= 256 else { throw invalid }
+        expireSleepTimer()
         if action == "load" {
             guard let url = Self.mediaURL(params["url"] as? String) else { throw invalid }
             let position = params["position"] as? Double ?? 0
             guard position.isFinite, position >= 0 else { throw invalid }
             // Headphones may have been removed between selecting the song
             // and receiving its URL, when there was no player to pause.
-            let routeUnchanged = (params["routeRevision"] as? Int ?? routeRevision) == routeRevision
+            let routeUnchanged = (params["routeRevision"] as? Int ?? routeGeneration) == routeGeneration
             let autoplay = routeUnchanged && params["autoplay"] as? Bool == true
             let track = Track(id: id, item: makeItem(url), position: position, autoplay: autoplay)
-            if detachedID != nil { reset() }
+            if detachedID != nil { resetDecks() }
             track.videoId = params["videoId"] as? String ?? ""
             track.client = params["client"] as? String ?? ""
             track.signed = params["signed"] as? Bool ?? false
@@ -204,6 +285,21 @@ final class NativeAudioPlayer {
             metadata(track, params)
             if track === active, track.ready { publish(track) }
         case "play":
+            // Only repeat-one supplies a route. Check it and rewind in the
+            // same command, since WebKit may receive an old end after unplug.
+            if let route = params["routeRevision"] as? Int {
+                guard track === active else { return NSNull() }
+                guard track.state == "ended" else {
+                    // The listener may already have used Control Center.
+                    sync()
+                    return NSNull()
+                }
+                guard route == track.endedRouteRevision, route == routeGeneration, !track.stoppedForSleep else {
+                    seek(track, 0)
+                    pause(track)
+                    return NSNull()
+                }
+            }
             if track.state == "error" {
                 // Only change the intent for the replacement URL. Never
                 // restart a failed item or claim that audio has resumed.
@@ -309,7 +405,8 @@ final class NativeAudioPlayer {
     }
 
     private func play(_ track: Track) {
-        guard track === active, track.state != "error" else { return }
+        expireSleepTimer()
+        guard track === active, track.wantsPlay, track.state != "error" else { return }
         do {
             let session = AVAudioSession.sharedInstance()
             if session.category != .playback { try session.setCategory(.playback, mode: .default) }
@@ -365,7 +462,11 @@ final class NativeAudioPlayer {
     private func seek(_ track: Track, _ seconds: Double) {
         track.position = track.duration > 0 ? min(seconds, track.duration) : seconds
         guard track.item.status == .readyToPlay, track.state != "error" else { return }
-        if track.state == "ended" { track.state = track.wantsPlay ? "waiting" : "pause" }
+        if track.state == "ended" {
+            track.stoppedForSleep = false
+            track.endedRouteRevision = nil
+            track.state = track.wantsPlay ? "waiting" : "pause"
+        }
         track.heldAhead = false
         track.seeking = true
         track.seekSerial += 1
@@ -416,7 +517,13 @@ final class NativeAudioPlayer {
     }
 
     private func finish(_ track: Track) {
-        guard track === active, !track.seeking, track.state != "ended", track.state != "error" else { return }
+        guard track === active, track.wantsPlay, !track.seeking, track.state != "ended", track.state != "error" else { return }
+        track.endedRouteRevision = routeGeneration
+        if sleepAfterTrack || (sleepDeadline.map { $0 <= Date() } ?? false) {
+            track.stoppedForSleep = true
+            clearSleepTimer()
+            routeGeneration += 1
+        }
         track.sample()
         track.wantsPlay = false
         track.player.pause()
@@ -444,6 +551,13 @@ final class NativeAudioPlayer {
     private func send(_ track: Track, _ event: String, message: String? = nil) {
         var data: [String: Any] = ["id": track.id, "event": event, "revision": track.revision, "position": track.position,
                                    "duration": track.duration, "paused": !track.wantsPlay]
+        if event == "ended" {
+            data["routeRevision"] = track.endedRouteRevision
+            if track.stoppedForSleep { data["sleepAfterTrack"] = true }
+            // An already queued event can reach a suspended page long
+            // after the deadline, before the next foreground sync.
+            if let sleepDeadline { data["sleepEndsAt"] = (sleepDeadline.timeIntervalSince1970 * 1000).rounded() }
+        }
         if event == "error" {
             let status = track.refusalStatus
             data["status"] = status
@@ -468,9 +582,14 @@ final class NativeAudioPlayer {
     }
 
     private func sessionChanged(_ note: Notification) {
+        expireSleepTimer()
+        if note.name == UIApplication.significantTimeChangeNotification {
+            scheduleSleepAlarm()
+            return
+        }
         if note.name == AVAudioSession.routeChangeNotification,
            note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
-            routeRevision += 1
+            routeGeneration += 1
             if let active { pause(active) }
             return
         }

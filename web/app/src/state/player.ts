@@ -1,7 +1,9 @@
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { create } from 'zustand';
 import { config } from '@/config';
+import type { Paged } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
+import { toast } from './toast';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
 import { audioBridge } from '@/playback/youtube/nativeAudio';
@@ -9,6 +11,7 @@ import { holdAcrossGaps, playbackDuration } from '@/lib/iosApp';
 import { queryClient } from '@/lib/queryClient';
 import { extendStation } from '@/playback/queue/builder';
 import {
+  appendPlaylistTracks,
   applyJump,
   asEntry,
   BACK_RESTARTS_AFTER_SEC,
@@ -91,6 +94,8 @@ interface Settings {
 interface PlayerState extends Settings {
   /** The whole timeline: what played, what plays, what's next (playback/queue/timeline.ts). */
   queue: QueueEntry[];
+  /** A playlist can have more songs even with no loaded entries after this one. */
+  playlistPage: { status: 'loading' } | { status: 'error'; retry: () => void } | null;
   /** The playing entry in [queue]; -1 when nothing is loaded. */
   index: number;
   nowPlaying: NowPlaying | null;
@@ -107,7 +112,7 @@ interface PlayerState extends Settings {
   mixing: boolean;
 
   /** Plays [tracks] as the context (an album, a playlist), from [startIndex]. */
-  playTracks: (tracks: Track[], startIndex: number, source: QueueSource) => void;
+  playTracks: (tracks: Track[], startIndex: number, source: QueueSource, more?: Paged<Track[]>['next']) => void;
   /** Plays one song on its own (search, home); AutoPlay carries on after it. */
   playTrack: (track: Track, source: QueueSource) => void;
   /**
@@ -123,8 +128,8 @@ interface PlayerState extends Settings {
   jumpTo: (index: number) => void;
   moveToNext: (index: number) => void;
   removeAt: (index: number) => void;
-  /** Moves an upcoming row; both indices are into [queue] and after the playing one. */
-  move: (from: number, to: number) => void;
+  /** Move an upcoming entry to a drop line or by one place from the menu. */
+  move: (entryId: string, target: { before: string } | { after: string } | { offset: -1 | 1 }) => void;
   /** "Clear": the upcoming hand-queued tracks. The album or playlist and AutoPlay stay. */
   clearUpNext: () => void;
   next: () => void;
@@ -242,6 +247,7 @@ export function revertToOriginal(): boolean {
 export function getPlayhead(): { sec: number; paused: boolean } | null {
   const audio = getAudio();
   const { mixing, nowPlaying, status } = usePlayer.getState();
+  if (preparing) return { sec: preparing.position, paused: preparing.cancel.signal.aborted || status === 'paused' };
   if (config.ios && status === 'error' && restoredPositionSec !== null) return { sec: restoredPositionSec, paused: true };
   if (mixing && graph && nowPlaying) {
     const sec = graph.dj.mixPlayhead(nowPlaying.videoId);
@@ -258,6 +264,7 @@ export function getPlayhead(): { sec: number; paused: boolean } | null {
  * would be read as this one's.
  */
 export function getShownPlayhead(): { sec: number; paused: boolean } | null {
+  if (preparing) return getPlayhead();
   const deck = decks?.[active];
   if (deck && (deck.engine.isLoading || deck.holds?.videoId !== usePlayer.getState().nowPlaying?.videoId)) return null;
   return getPlayhead();
@@ -379,6 +386,13 @@ export function pauseForSleep(): void {
   const audio = getAudio();
   if (graph?.dj.loopMixing) cancelCrossfade();
   if (prefetching) prefetching.startPlay = false;
+  pauseGeneration++;
+  if (config.ios) {
+    preparing?.cancel.abort();
+    if (audio && !audio.paused) audio.pause();
+    if (status !== 'idle' && status !== 'error') usePlayer.setState({ status: 'paused' });
+    return;
+  }
   if (status === 'playing' || status === 'buffering' || (audio && !audio.paused)) usePlayer.getState().togglePlay();
   else if (status === 'loading') usePlayer.setState({ status: 'paused' });
 }
@@ -554,6 +568,25 @@ function extensionReady(): boolean {
   return !!detected?.info.capabilities.includes('yt');
 }
 
+// AppShell already checks the built-in bridge. Join its result instead of
+// issuing a second detection or asking iPhone listeners to install an extension.
+function waitForIosBridge(signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      unsubscribe();
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', finish);
+      resolve(!signal.aborted && extensionReady());
+    };
+    const timeout = setTimeout(finish, 4500);
+    const unsubscribe = queryClient.getQueryCache().subscribe(() => {
+      if (extensionReady()) finish();
+    });
+    signal.addEventListener('abort', finish);
+    if (signal.aborted || extensionReady()) finish();
+  });
+}
+
 const artistNames = (track: Track) => track.artists.map((a) => a.name).join(', ');
 
 /** What the engine needs to find a queued track on an addon. */
@@ -703,12 +736,38 @@ const inParty = () => !!partyHooks?.inParty();
 
 /** Each load gets a number; an answer for an older one is dropped. */
 let loadToken = 0;
+// Until the engine takes over, a seek or pause belongs to this selection,
+// never to the previous audio element.
+let preparing: { position: number; cancel: AbortController } | null = null;
+let pauseGeneration = 0;
+const failedEntries = new Set<string>();
 /** Canonical positions of the queue before shuffle, for turning it off again. */
 let canonical: Map<string, number> | null = null;
+
+// A cursor belongs to this queue start, even if the same playlist is opened
+// again. Single search picks on iOS retain the underlying playlist.
+interface PlaylistCursor {
+  source: QueueSource;
+  next: NonNullable<Paged<Track[]>['next']>;
+  pending?: Promise<void>;
+}
+let playlistCursor: PlaylistCursor | null = null;
+
+function clearPlaylistCursor() {
+  if (!playlistCursor) return;
+  playlistCursor = null;
+  usePlayer.setState({ playlistPage: null });
+}
+
+/** The same transport availability in the compact, full-screen and wide players. */
+export function hasNextTrack(s: PlayerState): boolean {
+  return s.index + 1 < s.queue.length || s.repeat !== 'off' || (s.index >= 0 && (s.autoplay || !!s.playlistPage));
+}
 
 export const usePlayer = create<PlayerState>()((set, get) => ({
   ...loadSettings(),
   queue: [],
+  playlistPage: null,
   index: -1,
   nowPlaying: null,
   status: 'idle',
@@ -719,26 +778,32 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   automixState: null,
   mixing: false,
 
-  playTracks(tracks, startIndex, source) {
+  playTracks(tracks, startIndex, source, more) {
     if (!tracks.length) return;
+    playlistCursor = config.ios && more && !inParty() ? { source, next: more } : null;
+    const playlistPage = playlistCursor ? { status: 'loading' as const } : null;
     const { queue, index, shuffle } = get();
     const built = buildContextQueue(queue, index, tracks, startIndex, source);
     if (shuffle) {
       canonical = positions(built.timeline);
-      set({ queue: shuffledStartingOrder(built.timeline, built.startIndex) });
+      set({ queue: shuffledStartingOrder(built.timeline, built.startIndex), playlistPage });
       void startAt(0);
     } else {
       canonical = null;
-      set({ queue: built.timeline });
+      set({ queue: built.timeline, playlistPage });
       void startAt(built.startIndex);
     }
+    if (playlistCursor) void loadPlaylistPage(playlistCursor);
     intent();
   },
 
   playTrack(track, source) {
     const { queue, index } = get();
     const keep = config.ios && !inParty();
-    if (!keep) canonical = null;
+    if (!keep) {
+      canonical = null;
+      clearPlaylistCursor();
+    }
     const build = keep ? playSingleKeepingQueue : buildOneOffQueue;
     set({ queue: build(queue, index, track, source) });
     void startAt(0);
@@ -777,6 +842,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       );
       if (keep && !extra.length) return;
       if (keep) canonical = null;
+      selectionVersion++;
+      clearPlaylistCursor();
       set({ queue: [...base, ...extra.map((t) => asEntry(t, 'context', source))] });
       exhaustedSeeds.delete(track.videoId);
       trackLog.i(`radio: ${extra.length} tracks from ${track.title}`, track.videoId);
@@ -847,11 +914,24 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     intent();
   },
 
-  move(from, to) {
+  move(entryId, target) {
     const { queue, index } = get();
-    if (from <= index || to <= index || from >= queue.length || to >= queue.length || from === to) return;
+    const from = queue.findIndex((e) => e.entryId === entryId);
+    if (from <= index) return;
     const next = [...queue];
     const [entry] = next.splice(from, 1);
+    let to: number;
+    if ('offset' in target) {
+      to = from + target.offset;
+    } else {
+      // Resolve the line after removing the source. A vanished target or
+      // a drop on the source itself should leave the original queue alone.
+      const anchor = 'before' in target ? target.before : target.after;
+      const at = next.findIndex((e) => e.entryId === anchor);
+      if (at <= index) return;
+      to = 'after' in target ? at + 1 : at;
+    }
+    if (to <= index || to > next.length || from === to) return;
     next.splice(to, 0, entry!);
     set({ queue: next });
     intent();
@@ -887,6 +967,21 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const audio = getAudio();
     const { nowPlaying, status, index } = get();
     if (!nowPlaying) return;
+    if (preparing) {
+      if (preparing.cancel.signal.aborted) void startAt(index, { startSec: preparing.position });
+      else {
+        preparing.cancel.abort();
+        set({ status: 'paused' });
+      }
+      intent();
+      return;
+    }
+    if (config.ios && audio?.ended && (status === 'playing' || status === 'buffering')) {
+      // The last song finished and its recommendations are still loading.
+      set({ status: 'paused' });
+      intent();
+      return;
+    }
     if (prefetching && prefetching.videoId === nowPlaying.videoId) {
       prefetching.startPlay = !prefetching.startPlay;
       usePlayer.setState({ status: prefetching.startPlay ? 'loading' : 'paused' });
@@ -913,6 +1008,13 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   seek(seconds) {
+    if (!Number.isFinite(seconds)) return;
+    selectionVersion++;
+    if (preparing) {
+      preparing.position = Math.max(0, Math.min(seconds, get().nowPlaying?.durationSec || Infinity));
+      set((s) => ({ deck: s.deck + 1 }));
+      return;
+    }
     const audio = getAudio();
     const { nowPlaying } = get();
     if (!audio || (config.ios && get().status === 'error') || (prefetching && nowPlaying && prefetching.videoId === nowPlaying.videoId)) {
@@ -925,6 +1027,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       return;
     }
     cancelCrossfade();
+    if (config.ios && audio.ended && audio.paused) set({ status: 'paused' });
     const duration = playbackDuration(audio.duration, nowPlaying?.durationSec ?? 0);
     audio.currentTime = Math.max(0, Math.min(seconds, duration || seconds));
     if (config.ios && get().status === 'paused') set((s) => ({ deck: s.deck + 1 }));
@@ -1046,6 +1149,59 @@ function positions(queue: readonly QueueEntry[]): Map<string, number> {
   return new Map(queue.map((e, i) => [e.entryId, i]));
 }
 
+// Read one page at a time. Re-read the live queue after each request so
+// removals, Play Next, a new selection and changes to shuffle all survive.
+function loadPlaylistPage(cursor: PlaylistCursor): Promise<void> {
+  if (cursor.pending) return cursor.pending;
+  if (usePlayer.getState().playlistPage?.status === 'error') usePlayer.setState({ playlistPage: { status: 'loading' } });
+  const request = cursor.next;
+  cursor.pending = request().then(({ data, next }) => {
+    if (cursor !== playlistCursor) return;
+    if (inParty()) {
+      clearPlaylistCursor();
+      return;
+    }
+    const { queue, index, shuffle } = usePlayer.getState();
+    const entries = data.map((track) => asEntry(track, 'context', cursor.source));
+    if (canonical) {
+      for (const entry of entries) canonical.set(entry.entryId, canonical.size);
+    }
+    if (entries.length) {
+      usePlayer.setState({ queue: appendPlaylistTracks(queue, index, entries, shuffle) });
+    }
+    if (cursor !== playlistCursor) return;
+    if (!next) {
+      clearPlaylistCursor();
+      if (usePlayer.getState().status === 'playing') void refillAutoplay();
+      return;
+    }
+    cursor.next = next;
+    cursor.pending = undefined;
+    const loading = loadPlaylistPage(cursor);
+    // Some pages contain only unavailable videos. A skip waiting for the
+    // boundary should continue as soon as the first playable page arrives.
+    if (!entries.length) return loading;
+  }, (error) => {
+    if (cursor !== playlistCursor) return;
+    cursor.pending = undefined;
+    trackLog.w(`Couldn't load more songs from the playlist: ${String(error)}`);
+    const retry = () => {
+      if (cursor === playlistCursor && cursor.next === request) void loadPlaylistPage(cursor);
+    };
+    usePlayer.setState({ playlistPage: { status: 'error', retry } });
+    toast('Couldn’t load more songs from this playlist', { label: 'Retry', run: retry });
+  });
+  return cursor.pending;
+}
+
+/** Wait only at the end of the available songs. Never stall a manual addition. */
+function pendingPlaylistPage(auto: boolean): Promise<void> | null {
+  if (!playlistCursor || inParty()) return null;
+  const { queue, index, repeat } = usePlayer.getState();
+  if ((auto && repeat === 'one') || index + 1 < queue.length) return null;
+  return loadPlaylistPage(playlistCursor);
+}
+
 function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean) {
   if (!tracks.length) return;
   const { queue, index } = usePlayer.getState();
@@ -1061,9 +1217,22 @@ function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean
 
 // ---- Loading and moving through the queue -------------------------------------------
 
+function currentRoute() {
+  return config.ios ? audioBridge()?.audioRouteRevision?.().catch(() => -1) : undefined;
+}
+
+interface StartOptions {
+  startSec?: number;
+  auto?: boolean;
+  autoplay?: boolean;
+  manualRetry?: boolean;
+  priorRoute?: Promise<number>;
+}
+
 /** Loads queue[at] into the deck in front and plays it. `auto` marks a move the player made on its own. */
-async function startAt(at: number, { startSec = 0, auto = false, autoplay = true, manualRetry = false } = {}): Promise<void> {
+async function startAt(at: number, { startSec = 0, auto = false, autoplay = true, manualRetry = false, priorRoute }: StartOptions = {}): Promise<void> {
   const state = usePlayer.getState();
+  if (!auto) failedEntries.clear();
   let entry = state.queue[at];
   if (!entry) return;
   prefetching = null;
@@ -1073,11 +1242,15 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
   const token = ++loadToken;
   // Don't let the outgoing song finish against the new queue index while
   // waiting for a music-only match or a player response.
-  const routeRevision = config.ios ? audioBridge()?.audioRouteRevision?.().catch(() => -1) : undefined;
+  const routeRevision = priorRoute ?? currentRoute();
+  const pause = pauseGeneration;
+  preparing?.cancel.abort();
+  const pending = config.ios ? { position: startSec, cancel: new AbortController() } : null;
+  preparing = pending;
   const outgoing = decks?.[active]?.engine;
   if (outgoing?.native) void outgoing.stop();
 
-  if (!extensionReady()) {
+  if (!config.ios && !extensionReady()) {
     usePlayer.setState({
       index: at,
       nowPlaying: { ...hintOf(entry.track), title: entry.track.title || 'Can’t play this here yet' },
@@ -1089,6 +1262,16 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
 
   usePlayer.setState({ index: at, nowPlaying: hintOf(entry.track, entry.aliasVideoIds), status: 'loading', error: null });
   updateMediaSession(usePlayer.getState().nowPlaying);
+  if (pending && !extensionReady()) {
+    const ready = await waitForIosBridge(pending.cancel.signal);
+    if (token !== loadToken || pending.cancel.signal.aborted) return;
+    if (!ready) {
+      restoredPositionSec = pending.position;
+      preparing = null;
+      usePlayer.setState({ status: 'error', error: 'The audio player is still connecting. Tap Play to try again.' });
+      return;
+    }
+  }
   try {
     // Prefer Music Only: the song, not the video, is what the deck loads.
     if (musicOnlyActive()) {
@@ -1103,7 +1286,9 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
       }
     }
     const all = await getDecks();
-    if (token !== loadToken) return;
+    if (token !== loadToken || pending?.cancel.signal.aborted) return;
+    if (pending) startSec = pending.position;
+    preparing = null;
     const deck = all[active]!;
     all[1 - active]!.engine.stop().catch(() => {});
     deck.gain = 1;
@@ -1111,15 +1296,20 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     const track = await deck.engine.load(entry.track.videoId, { startSec, autoplay, manualRetry, routeRevision, meta: metaOf(entry.track), inParty: inParty() });
     if (token !== loadToken) return;
     applyTrack(track, entry.track);
-    if (!autoplay || (config.ios && deck.audio.paused)) usePlayer.setState({ status: 'paused' });
+    if (config.ios ? deck.audio.paused : !autoplay) usePlayer.setState({ status: 'paused' });
     afterTrackStarted();
     convertNextMusicOnly();
     syncAutomix();
   } catch (error) {
     if (token !== loadToken || (error instanceof Error && error.name === 'SupersededError')) return;
+    if (pending?.cancel.signal.aborted) return;
+    const deck = decks?.[active];
+    // A seek while waiting for a URL also belongs to a manual retry.
+    if (config.ios) startSec = preparing?.position ?? (deck?.engine.native ? deck.audio.currentTime : startSec);
+    preparing = null;
+    const canSkip = auto && autoplay && pause === pauseGeneration;
     // A refusal before startStream leaves the outgoing file on the element.
     // Don't keep hearing it or resume the failed song at the previous one's time.
-    const deck = decks?.[active];
     if (config.ios && deck?.holds && deck.holds.videoId !== entry.track.videoId) {
       deck.holds = null;
       deck.audio.pause();
@@ -1130,10 +1320,16 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     const message = error instanceof Error ? error.message : String(error);
     usePlayer.setState({ status: 'error', error: message });
     // A track the player reached on its own that can't play is skipped, as on the phone.
-    if (auto && !(error instanceof Error && error.name === 'VerificationRequiredError') && planNext(true)) {
+    if (!canSkip || (error instanceof Error && error.name === 'VerificationRequiredError')) return;
+    if (planNext(true)?.kind === 'index' || playlistCursor?.pending) {
+      const skipGeneration = pauseGeneration;
+      const selection = selectionVersion;
+      failedEntries.add(entry.entryId);
       trackLog.w(`skipping: ${message}`, entry.track.videoId);
       setTimeout(() => {
-        if (token === loadToken) void advance(true);
+        if (token === loadToken && skipGeneration === pauseGeneration && selection === selectionVersion) {
+          void advance(true, true, routeRevision);
+        }
       }, 1500);
     }
   }
@@ -1159,29 +1355,51 @@ function planNext(auto: boolean): NextPlan | null {
   return null;
 }
 
-// Internal source upgrades also bump loadToken. Only a change of queue
-// entry supersedes a pending skip, even if we return to that entry later.
+// Internal source upgrades also bump loadToken. A change of queue entry
+// or a listener seek (including Previous to restart) supersedes a pending skip.
 let selectionVersion = 0;
 usePlayer.subscribe((s, prev) => {
+  if (s.status === 'paused' && prev.status !== 'paused') pauseGeneration++;
   if (s.queue[s.index]?.entryId !== prev.queue[prev.index]?.entryId) selectionVersion++;
 });
 
-async function advance(auto: boolean, autoplay = true): Promise<void> {
+async function advance(auto: boolean, autoplay = true, priorRoute = currentRoute()): Promise<void> {
+  const selection = selectionVersion;
+  const pause = pauseGeneration;
+  const pending = pendingPlaylistPage(auto);
+  if (pending) {
+    await pending;
+    if (selection !== selectionVersion || pause !== pauseGeneration) return;
+    // A failed continuation isn't the end of the playlist. Keep the
+    // current entry for Retry instead of wrapping to the first track.
+    const { queue, index } = usePlayer.getState();
+    if (playlistCursor && index + 1 >= queue.length) {
+      if (auto && usePlayer.getState().status !== 'error') usePlayer.setState({ status: 'paused' });
+      return;
+    }
+  }
   let plan = planNext(auto);
   if (!plan && usePlayer.getState().autoplay) {
-    const selection = selectionVersion;
     await refillAutoplay(true);
     // A different selection (or another Next sharing this response) won.
     // Still replan for manual additions that didn't change the playing song.
-    if (selection !== selectionVersion) return;
+    if (selection !== selectionVersion || pause !== pauseGeneration) return;
     plan = planNext(auto);
   }
   if (!plan) {
-    // The end: leave the last track loaded and paused, as a music app does.
-    if (auto) usePlayer.setState({ status: 'paused' });
+    // Pause only a finished track. A failed load has no playable element
+    // and needs the error state's fresh URL request on the next Play.
+    if (auto && usePlayer.getState().status !== 'error') usePlayer.setState({ status: 'paused' });
     return;
   }
   if (plan.kind === 'repeat-one') {
+    const native = decks?.[active]?.engine.native;
+    if (autoplay && native && priorRoute) {
+      const revision = await priorRoute;
+      if (selection !== selectionVersion || pause !== pauseGeneration) return;
+      await native.replay(revision);
+      return;
+    }
     const audio = getAudio();
     if (audio) {
       audio.currentTime = 0;
@@ -1190,12 +1408,14 @@ async function advance(auto: boolean, autoplay = true): Promise<void> {
     }
     return;
   }
+  if (auto && failedEntries.has(plan.queue[plan.index]!.entryId)) return;
   usePlayer.setState({ queue: plan.queue });
-  await startAt(plan.index, { auto, autoplay });
+  await startAt(plan.index, { auto, autoplay, priorRoute });
 }
 
 /** Once a track is under way: prune hand-queued tracks already played, and top up AutoPlay. */
 function afterTrackStarted() {
+  failedEntries.clear();
   const { queue, index } = usePlayer.getState();
   const played = new Set(playedUserQueueIndices(queue.map((e) => e.tier), index));
   if (played.size) {
@@ -1266,7 +1486,8 @@ const exhaustedSeeds = new Set<string>();
  */
 function refillAutoplay(force = false, anySeed = false): Promise<void> {
   const { autoplay, repeat, queue, index } = usePlayer.getState();
-  if (!autoplay || repeat !== 'off' || index < 0) return Promise.resolve();
+  // Only recommend once the full set is known, including songs on later pages.
+  if (playlistCursor || !autoplay || repeat !== 'off' || index < 0) return Promise.resolve();
   // A party's AutoPlay goes through the server (party/partySync.ts), never straight onto this queue.
   if (partyHooks?.inParty()) return Promise.resolve();
   const needed = MAX_QUEUED_AUTOPLAY - queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
@@ -1789,15 +2010,20 @@ function bindElement(deck: Deck, n: number) {
     if (!element.ended) set('paused');
   });
   element.addEventListener('waiting', () => set('buffering'));
-  element.addEventListener('ended', () => {
+  element.addEventListener('ended', (event) => {
     if (!inFront() || holding) return;
     endedListeners.forEach((listener) => listener());
+    // A suspended page can receive this event long after the headphones
+    // were removed. Preserve the route at the instant playback ended.
+    const detail = (event as CustomEvent<{ routeRevision?: number; sleepAfterTrack?: boolean }>).detail;
+    const route = detail?.routeRevision === undefined ? undefined : Promise.resolve(detail.routeRevision);
     // The sleep timer's "After this song": the next one is loaded, paused.
-    if (stopAfterTrack) {
+    if (stopAfterTrack || detail?.sleepAfterTrack) {
       const done = stopAfterTrack;
       stopAfterTrack = null;
       if (fade?.pending) cancelCrossfade();
-      void advance(true, false).then(done);
+      done?.();
+      void advance(true, false, route);
       return;
     }
     // The track ran out before the crossfade's next one could start: give up
@@ -1808,7 +2034,7 @@ function bindElement(deck: Deck, n: number) {
     // AutoMix's outgoing track ran out before the blend's midpoint (a stall): the incoming one is already playing.
     if (graph?.dj.forceHandoff()) return;
     // The queue moving on by itself is the user's intent, as far as a party is concerned.
-    void advance(true).then(intent);
+    void advance(true, true, route).then(intent);
   });
   element.addEventListener('timeupdate', () => {
     if (!inFront()) return;
@@ -1919,6 +2145,7 @@ const PARTY_SOURCE: QueueSource = { title: 'Listen Together', type: 'queue' };
 export const partyPlayer = {
   /** Puts the party's running order on the player at [index], at [startSec]; starts it only when [play]. */
   load(tracks: Track[], tiers: ('user' | 'autoplay')[], index: number, startSec: number, play: boolean): Promise<void> {
+    clearPlaylistCursor();
     canonical = null;
     usePlayer.setState({ queue: tracks.map((t, i) => asEntry(t, tiers[i] ?? 'user', PARTY_SOURCE)) });
     return startAt(index, { startSec, autoplay: play });
@@ -1946,6 +2173,7 @@ export const partyPlayer = {
   setUpcoming(tracks: Track[], tiers: ('user' | 'autoplay')[]): void {
     const { queue, index } = usePlayer.getState();
     if (index < 0) return;
+    clearPlaylistCursor();
     usePlayer.setState({ queue: [...queue.slice(0, index + 1), ...tracks.map((t, i) => asEntry(t, tiers[i] ?? 'user', PARTY_SOURCE))] });
   },
 };
@@ -1967,6 +2195,9 @@ export function restoreLastPlayback({
 }): boolean {
   const state = usePlayer.getState();
   if (!replace && (state.nowPlaying !== null || state.queue.length > 0)) return false;
+  clearPlaylistCursor();
+  preparing?.cancel.abort();
+  preparing = null;
   prefetching = null;
   prefetchedVideoId = null;
   const duration = track.durationSec ?? 0;
@@ -2015,6 +2246,7 @@ export function getCanonicalOrder(): [string, number][] | null {
 
 /** Puts back a whole queue kept across a restart, once restoreLastPlayback has put up its track. */
 export function restoreQueue(queue: QueueEntry[], index: number, order: [string, number][] | null): void {
+  clearPlaylistCursor();
   canonical = order ? new Map(order) : null;
   usePlayer.setState({ queue, index });
 }
@@ -2025,7 +2257,7 @@ export function restoreQueue(queue: QueueEntry[], index: number, order: [string,
  */
 export async function prefetchRestoredTrack(): Promise<void> {
   const { queue, index, nowPlaying, status } = usePlayer.getState();
-  if (!nowPlaying || index < 0 || status !== 'paused' || !extensionReady()) return;
+  if (preparing || !nowPlaying || index < 0 || status !== 'paused' || !extensionReady()) return;
   let entry = queue[index];
   if (!entry || entry.track.videoId !== nowPlaying.videoId) return;
   if (prefetchedVideoId === entry.track.videoId || prefetching?.videoId === entry.track.videoId) return;

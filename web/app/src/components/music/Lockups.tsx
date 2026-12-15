@@ -1,3 +1,4 @@
+import { config } from '@/config';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { MusicItem } from '@/data/music/types';
@@ -193,7 +194,7 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
       </button>
       <div className="flex min-w-0 flex-col gap-px px-1">
         <div className="flex min-w-0 items-center type-body">
-          <button className="min-w-0 truncate text-left" onClick={play}>
+          <button className="min-w-0 truncate text-left" onClick={config.ios ? onArtClick : play}>
             {item.title}
           </button>
           {item.explicit && <ExplicitBadge />}

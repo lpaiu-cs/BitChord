@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Track } from '@/data/music/types';
 import { artistSet, extendStation, isSameRecording, type Candidate } from './builder';
 import {
+  appendPlaylistTracks,
   applyJump,
   asEntry,
   autoplaySectionStart,
@@ -45,6 +46,16 @@ describe('iOS Up Next', () => {
     asEntry(track('album'), 'context', source),
     asEntry(track('related'), 'autoplay', null),
   ];
+
+  it.each([false, true])('inserts a later playlist page before radio with shuffle=%s', (shuffle) => {
+    const extra = [asEntry(track('same'), 'context', source), asEntry(track('last'), 'context', source)];
+    const result = appendPlaylistTracks(queue, 1, extra, shuffle);
+    expect(result.slice(0, 4)).toEqual(queue.slice(0, 4));
+    expect(result.at(-1)).toBe(queue.at(-1));
+    expect(result.filter((entry) => !extra.includes(entry))).toEqual(queue);
+    expect(result).toHaveLength(queue.length + extra.length);
+    if (!shuffle) expect(result.slice(5, -1)).toEqual(extra);
+  });
 
   it('plays only the chosen occurrence first, preserving every other entry and its order', () => {
     const next = moveUpcomingToFront(queue, 0, 3, 'now')!;

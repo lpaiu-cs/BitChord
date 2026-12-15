@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import type { DetectedExtension, YtAuthState } from '@bitchord/shared/bridge';
+import { config } from '@/config';
 import { queryClient } from '@/lib/queryClient';
 import { extensionQueryKey, useExtension } from './useExtension';
 
@@ -93,13 +94,17 @@ async function readAuth(refresh: boolean): Promise<YtAuthState> {
   return state;
 }
 
+// Both observers and imperative browse requests join this query. On iOS
+// give the local relay one bounded attempt, even if WebKit reports offline.
+const iosAuthRead = config.ios ? { networkMode: 'always', retry: false, refetchOnReconnect: true } as const : {};
+
 /** Waits for the extension and the first auth read, so the first browse request already knows who is asking. */
 export async function ensureYtAuth(): Promise<YtAuthState> {
   // Never cache the pre-detection fallback as a real signed-out response.
   if (!supportsAuth(detected())) return SIGNED_OUT;
   const cached = queryClient.getQueryData<YtAuthState>(ytAuthQueryKey);
   if (cached) return cached;
-  return queryClient.fetchQuery({ queryKey: ytAuthQueryKey, queryFn: () => readAuth(false), staleTime: 30_000 });
+  return queryClient.fetchQuery({ queryKey: ytAuthQueryKey, queryFn: () => readAuth(false), staleTime: 30_000, ...iosAuthRead });
 }
 
 export type YtAuthStatus =
@@ -118,6 +123,7 @@ export function useYtAuth(): YtAuthStatus {
     staleTime: 30_000,
     refetchOnWindowFocus: true,
     retry: 1,
+    ...iosAuthRead,
   });
 
   useEffect(() => {
@@ -151,7 +157,7 @@ export function useSelectChannel() {
 
 /** Re-reads the accounts from YouTube rather than the extension's cache. */
 export function useRefreshYtAuth() {
-  return useMutation({ mutationFn: () => readAuth(true) });
+  return useMutation({ mutationFn: () => readAuth(true), networkMode: config.ios ? 'always' : 'online' });
 }
 
 /** Connect or disconnect BitChord from the browser's YouTube session (it stays signed in to Google). */

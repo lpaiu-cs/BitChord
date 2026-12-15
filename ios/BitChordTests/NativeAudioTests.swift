@@ -105,6 +105,157 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertEqual(events.last?["revision"] as? Int, 4)
     }
 
+    func testDelayedEndRetainsRouteAndPreventsRepeatAfterUnplug() async throws {
+        let path = try makeAudio()
+        let item = AVPlayerItem(url: path)
+        let center = NotificationCenter()
+        var events: [[String: Any]] = []
+        let player = NativeAudioPlayer(hold: BackgroundHold(), center: center, makeItem: { _ in item }) { events.append($0) }
+        defer { player.reset(); try? FileManager.default.removeItem(at: path) }
+        try player.handle(["id": "song", "action": "load", "url": media, "videoId": "fixture", "autoplay": true])
+        try await waitFor { events.contains { $0["event"] as? String == "playing" } }
+        let originalRoute = player.routeRevision
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+        XCTAssertEqual(events.last?["routeRevision"] as? Int, originalRoute)
+
+        // The end occurred on headphones. A reloaded page learns about it
+        // only when the active output is already the speaker.
+        player.pageTerminated()
+        center.post(name: AVAudioSession.routeChangeNotification, object: nil, userInfo: [
+            AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+        ])
+        XCTAssertNotEqual(player.routeRevision, originalRoute)
+        events.removeAll()
+        try player.handle(["id": "song", "action": "attach"])
+        XCTAssertEqual(events.last?["event"] as? String, "ended")
+        XCTAssertEqual(events.last?["routeRevision"] as? Int, originalRoute)
+        try player.handle(["id": "song", "action": "play", "revision": 1, "routeRevision": originalRoute])
+        XCTAssertEqual(events.last?["event"] as? String, "pause")
+        XCTAssertEqual(events.last?["revision"] as? Int, 1)
+        try await waitFor { events.last?["event"] as? String == "seeked" }
+        XCTAssertEqual(events.last?["paused"] as? Bool, true)
+        XCTAssertFalse(events.contains { $0["event"] as? String == "playing" })
+
+        // An explicit Play and a later end on the current route both work.
+        try player.handle(["id": "song", "action": "play", "revision": 2])
+        try await waitFor { events.contains { $0["event"] as? String == "playing" } }
+        events.removeAll()
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+        let currentRoute = try XCTUnwrap(events.last?["routeRevision"] as? Int)
+        XCTAssertEqual(currentRoute, player.routeRevision)
+        try player.handle(["id": "song", "action": "play", "revision": 3, "routeRevision": currentRoute])
+        try await waitFor { events.contains { $0["event"] as? String == "playing" && $0["revision"] as? Int == 3 } }
+    }
+
+    func testNativeSleepAlarmWhileWebKitIsGoneAndLaterExplicitPlay() async throws {
+        let path = try makeAudio()
+        var events: [[String: Any]] = []
+        let player = NativeAudioPlayer(hold: BackgroundHold(), makeItem: { _ in AVPlayerItem(url: path) }) { events.append($0) }
+        defer { player.reset(); try? FileManager.default.removeItem(at: path) }
+        try player.handle(["id": "song", "action": "load", "url": media, "videoId": "fixture", "autoplay": true])
+        try await waitFor { events.contains { $0["event"] as? String == "playing" } }
+        let deadline = (Date().addingTimeInterval(0.4).timeIntervalSince1970 * 1000).rounded()
+        _ = try player.sleepTimer(["endsAt": deadline, "afterTrack": false])
+        player.pageTerminated()
+        XCTAssertEqual(try player.sleepTimer()["endsAt"] as? Double, deadline)
+        // Don't call sync() or query the timer until AVPlayer has paused by itself.
+        try await waitFor { events.last?["event"] as? String == "pause" }
+        XCTAssertEqual(player.detachedAudio()?["paused"] as? Bool, true)
+        XCTAssertTrue(try player.sleepTimer()["endsAt"] is NSNull)
+        events.removeAll()
+        try player.handle(["id": "song", "action": "play"])
+        try await waitFor { events.contains { $0["event"] as? String == "playing" } }
+        try player.handle(["id": "song", "action": "attach"])
+        XCTAssertEqual(events.last?["paused"] as? Bool, false)
+    }
+
+    func testAfterTrackIsConsumedOnceAndMarkedOnReattach() async throws {
+        let path = try makeAudio()
+        let item = AVPlayerItem(url: path)
+        var events: [[String: Any]] = []
+        let player = NativeAudioPlayer(hold: BackgroundHold(), makeItem: { _ in item }) { events.append($0) }
+        defer { player.reset(); try? FileManager.default.removeItem(at: path) }
+        try player.handle(["id": "song", "action": "load", "url": media, "videoId": "fixture", "autoplay": true])
+        try await waitFor { events.contains { $0["event"] as? String == "playing" } }
+        _ = try player.sleepTimer(["endsAt": NSNull(), "afterTrack": true])
+        player.pageTerminated()
+        XCTAssertEqual(try player.sleepTimer()["afterTrack"] as? Bool, true)
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+        XCTAssertEqual(try player.sleepTimer()["afterTrack"] as? Bool, false)
+        events.removeAll()
+        try player.handle(["id": "song", "action": "attach"])
+        XCTAssertEqual(events.last?["event"] as? String, "ended")
+        XCTAssertEqual(events.last?["sleepAfterTrack"] as? Bool, true)
+
+        events.removeAll()
+        try player.handle(["id": "song", "action": "play"])
+        try await waitFor { events.contains { $0["event"] as? String == "playing" } }
+        let deadline = (Date().addingTimeInterval(60).timeIntervalSince1970 * 1000).rounded()
+        _ = try player.sleepTimer(["endsAt": deadline, "afterTrack": false])
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+        XCTAssertEqual(events.last?["event"] as? String, "ended")
+        XCTAssertNil(events.last?["sleepAfterTrack"])
+        XCTAssertEqual(events.last?["sleepEndsAt"] as? Double, deadline)
+        _ = try player.sleepTimer(["endsAt": NSNull(), "afterTrack": false])
+        player.sync()
+        XCTAssertNil(events.last?["sleepEndsAt"])
+    }
+
+    func testSleepTimerReplacementCancellationAndLookupInFlight() async throws {
+        let path = try makeAudio()
+        var events: [[String: Any]] = []
+        let player = NativeAudioPlayer(hold: BackgroundHold(), makeItem: { _ in AVPlayerItem(url: path) }) { events.append($0) }
+        defer { player.reset(); try? FileManager.default.removeItem(at: path) }
+        let route = player.routeRevision
+        let soon = Date().addingTimeInterval(0.25).timeIntervalSince1970 * 1000
+        _ = try player.sleepTimer(["endsAt": soon, "afterTrack": false])
+        _ = try player.sleepTimer(["endsAt": NSNull(), "afterTrack": true])
+        XCTAssertThrowsError(try player.sleepTimer(["endsAt": Double.nan, "afterTrack": false]))
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(try player.sleepTimer()["afterTrack"] as? Bool, true)
+        XCTAssertEqual(player.routeRevision, route)
+        _ = try player.sleepTimer(["endsAt": NSNull(), "afterTrack": false])
+        XCTAssertEqual(try player.sleepTimer()["afterTrack"] as? Bool, false)
+
+        // A command can arrive late after suspension, before the URL does.
+        _ = try player.sleepTimer(["endsAt": Date().addingTimeInterval(-1).timeIntervalSince1970 * 1000, "afterTrack": false])
+        try player.handle(["id": "pending", "action": "load", "url": media, "autoplay": true, "routeRevision": route])
+        try await waitFor { events.last?["event"] as? String == "ready" }
+        XCTAssertEqual(events.last?["paused"] as? Bool, true)
+    }
+
+    func testSleepSurvivesMediaResetAndBlocksInterruptionResume() async throws {
+        let path = try makeAudio()
+        var events: [[String: Any]] = []
+        let center = NotificationCenter()
+        let player = NativeAudioPlayer(hold: BackgroundHold(), center: center, makeItem: { _ in AVPlayerItem(url: path) }) {
+            events.append($0)
+        }
+        defer { player.reset(); try? FileManager.default.removeItem(at: path) }
+        try player.handle(["id": "song", "action": "load", "url": media, "autoplay": true])
+        try await waitFor { events.contains { $0["event"] as? String == "playing" } }
+        let deadline = (Date().addingTimeInterval(60).timeIntervalSince1970 * 1000).rounded()
+        _ = try player.sleepTimer(["endsAt": deadline, "afterTrack": false])
+        events.removeAll()
+        center.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+        try await waitFor { events.last?["event"] as? String == "ready" }
+        XCTAssertEqual(try player.sleepTimer()["endsAt"] as? Double, deadline)
+        events.removeAll()
+        try player.handle(["id": "song", "action": "play"])
+        try await waitFor { events.contains { $0["event"] as? String == "playing" } }
+        center.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: [
+            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue,
+        ])
+        _ = try player.sleepTimer(["endsAt": Date().addingTimeInterval(-1).timeIntervalSince1970 * 1000, "afterTrack": false])
+        center.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: [
+            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+            AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+        ])
+        player.sync()
+        XCTAssertEqual(events.last?["event"] as? String, "pause")
+        XCTAssertEqual(events.last?["paused"] as? Bool, true)
+    }
+
     func testStandbyAndStaleControls() async throws {
         let path = try makeAudio()
         var events: [[String: Any]] = []
