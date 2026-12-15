@@ -5,7 +5,7 @@ import UIKit
 /// Control Center, headsets and the lock screen must work while the page is asleep.
 @MainActor
 final class NativeNowPlaying {
-    private let command: (String, Double?) -> Void
+    private let command: (String, Double?) -> Bool
     private var targets: [(MPRemoteCommand, Any)] = []
     private var registration = UUID()
     private var id: String?
@@ -14,7 +14,7 @@ final class NativeNowPlaying {
     private var coverURL: URL?
     private var coverTask: Task<Void, Never>?
 
-    init(command: @escaping (String, Double?) -> Void) {
+    init(command: @escaping (String, Double?) -> Bool) {
         self.command = command
     }
 
@@ -23,10 +23,10 @@ final class NativeNowPlaying {
         for (remote, token) in targets { remote.removeTarget(token) }
     }
 
-    func enableQueue(_ enabled: Bool) {
+    func enableQueue(next: Bool, previous: Bool) {
         let center = MPRemoteCommandCenter.shared()
-        center.nextTrackCommand.isEnabled = enabled
-        center.previousTrackCommand.isEnabled = enabled
+        center.nextTrackCommand.isEnabled = next
+        center.previousTrackCommand.isEnabled = previous
     }
 
     func reset() {
@@ -87,9 +87,18 @@ final class NativeNowPlaying {
         let token = remote.addTarget { @Sendable [weak self, registration] event in
             let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
             if action == "seek", position?.isFinite != true { return .commandFailed }
+            guard self != nil, event.command.isEnabled else { return .noSuchContent }
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated {
+                    guard let self, self.registration == registration else { return .commandFailed }
+                    return self.command(action, position) ? .success : .noSuchContent
+                }
+            }
+            // Do not block a MediaPlayer callback queue waiting on the main
+            // thread, which may itself be publishing Now Playing information.
             Task { @MainActor [weak self] in
                 guard let self, self.registration == registration else { return }
-                self.command(action, position)
+                _ = self.command(action, position)
             }
             return .success
         }

@@ -17,7 +17,7 @@ const session = vi.hoisted(() => ({
 }));
 
 vi.mock('@/config', () => ({ config: { ios: true } }));
-vi.mock('@/extension/useYtAuth', () => ({ ytAuthSnapshot: () => ({ signedIn: session.signedIn }) }));
+vi.mock('@/extension/useYtAuth', () => ({ confirmedYtIdentity: () => null, ytAuthSnapshot: () => ({ signedIn: session.signedIn }) }));
 vi.mock('./innertube', () => ({
   getInnertube: async () => session.guest,
   getSignedInnertube: async () => session.account,
@@ -507,12 +507,13 @@ it('respects an explicit denial even for a prefetched response', async () => {
 });
 
 /** The iOS app ships this bridge. No WKWebView player or timer drives this clock. */
-function avPlayer(audioRouteRevision = vi.fn(async () => 7)) {
+function avPlayer(audioRouteRevision = vi.fn(async () => 7), nativeQueue = false) {
   const { fetch } = nativeAudio();
   const listeners = new Set<(e: object) => void>();
   const send = vi.fn(async (_params: Record<string, unknown>) => {});
   vi.stubGlobal('bitchordIOS', {
     audio: send,
+    nativeQueue,
     audioRouteRevision,
     onAudio(listener: (e: object) => void) {
       listeners.add(listener);
@@ -730,5 +731,57 @@ it('keeps the same output route across automatic retries even when no player exi
   await vi.advanceTimersByTimeAsync(1);
   expect(engine.onRecovered).toHaveBeenCalledOnce();
   expect(audio.paused).toBe(true);
+  await engine.stop();
+});
+
+it.each([true, false])('uses the bundled decoder only for unsupported formats and preserves paused=%s', async (paused) => {
+  const { engine, lastLoad, notify, send } = avPlayer(undefined, true);
+  const queue = () => ({
+    entryId: 'entry', autoplay: false, allowRadio: false, hasContinuation: false, musicOnly: false, repeat: 'off' as const,
+    entries: [{ entryId: 'entry', videoId: 'longmixtest', duration: 45798, tier: 'context' as const }],
+  });
+  const started = engine.load('longmixtest', { startSec: 123, queue });
+  await vi.waitFor(() => expect(lastLoad()).toMatchObject({ position: 123, autoplay: true }));
+  expect(lastLoad()).not.toHaveProperty('url');
+  expect(session.guest.actions.execute).not.toHaveBeenCalled();
+  notify('error', { terminal: true, unsupportedFormat: true, position: 123, paused });
+  await vi.waitFor(() => expect(lastLoad()).toMatchObject({ url: playlist, position: 123, autoplay: !paused }));
+  expect(send.mock.calls.filter(([p]) => p.action === 'queue')).toHaveLength(2);
+  expect(session.guest.actions.execute).toHaveBeenCalledOnce();
+  notify(paused ? 'ready' : 'playing', { position: 123, paused });
+  await expect(started).resolves.toMatchObject({ format: 'HLS AAC direct' });
+  await engine.stop();
+});
+
+it('decodes an unsupported native successor just once and keeps its original route and queue', async () => {
+  const { engine, notify, lastLoad, send } = avPlayer(undefined, true);
+  let index = 0;
+  const entries = ['longmixtest', 'nextmixtest'].map((videoId) => ({
+    entryId: videoId, videoId, duration: 45798, tier: 'context' as const,
+  }));
+  const queue = () => ({
+    entryId: entries[index]!.entryId, entries, repeat: 'off' as const, autoplay: false,
+    allowRadio: false, hasContinuation: false, musicOnly: false,
+  });
+  const started = engine.load('longmixtest', { queue });
+  await vi.waitFor(() => expect(lastLoad()).toBeDefined());
+  notify('playing', { sequence: 0, revision: 0 });
+  await started;
+  const next = { ...entries[1]!, sequence: 1, revision: 0 };
+  index = 1;
+  notify('transition', next);
+  notify('error', { ...next, terminal: true, unsupportedFormat: true, position: 88, routeRevision: 6 });
+  await vi.waitFor(() => expect(lastLoad()).toMatchObject({
+    entryId: next.entryId, videoId: next.videoId, position: 88, routeRevision: 6, autoplay: true, url: playlist,
+  }));
+  expect(send.mock.calls.filter(([p]) => p.action === 'load')).toHaveLength(2);
+  expect(send.mock.calls.filter(([p]) => p.action === 'queue').at(-1)?.[0]).toMatchObject({ entryId: next.entryId });
+  engine.onRecovered = vi.fn();
+  engine.onFatal = vi.fn();
+  notify('playing', { position: 88 });
+  await vi.waitFor(() => expect(engine.onRecovered).toHaveBeenCalledOnce());
+  notify('error', { terminal: true, unsupportedFormat: true });
+  expect(engine.onFatal).toHaveBeenCalledOnce();
+  expect(session.guest.actions.execute).toHaveBeenCalledOnce();
   await engine.stop();
 });

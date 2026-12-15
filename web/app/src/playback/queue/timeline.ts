@@ -227,11 +227,12 @@ export function upcomingUserQueueIndices(tiers: readonly QueueTier[], currentInd
 
 /**
  * Played hand-queued rows, to prune once playback is back in the context, so
- * repeat-all cycles only the context. Empty while a hand-queued track (or
- * AutoPlay) is playing.
+ * repeat-all cycles only the context. The native queue also consumes the
+ * manual rows once playback enters AutoPlay.
  */
-export function playedUserQueueIndices(tiers: readonly QueueTier[], currentIndex: number): number[] {
-  if (currentIndex <= 0 || currentIndex >= tiers.length || tiers[currentIndex] !== 'context') return [];
+export function playedUserQueueIndices(tiers: readonly QueueTier[], currentIndex: number, consumeOnAutoplay = false): number[] {
+  const tier = tiers[currentIndex];
+  if (currentIndex <= 0 || (tier !== 'context' && !(consumeOnAutoplay && tier === 'autoplay'))) return [];
   return range(0, currentIndex).filter((i) => tiers[i] === 'user');
 }
 

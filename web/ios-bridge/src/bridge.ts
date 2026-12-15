@@ -10,6 +10,7 @@
  * running on the shim (shim.ts) instead of a browser.
  */
 import { setTabsHost } from './shim';
+import { callNative } from './native';
 import {
   BRIDGE_CHANNEL,
   errorResponse,
@@ -20,6 +21,14 @@ import {
 } from '@bitchord/shared/bridge';
 import * as discord from '../../extension/lib/discord';
 import { createCookieWatcher, createDispatcher } from '../../extension/lib/dispatch';
+import { setPlaybackSession } from '../../extension/lib/ytAuth';
+
+// The page only receives public auth state. Only this world can attest which
+// account occupied a reusable login slot when the native session was read.
+setPlaybackSession({
+  session: () => callNative<string | null>('bitchord', 'playback.session'),
+  confirm: (binding) => callNative<boolean>('bitchord', 'playback.confirm', binding),
+});
 
 const CAPABILITIES: Capability[] = [
   'yt',

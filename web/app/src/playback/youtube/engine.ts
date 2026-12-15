@@ -7,7 +7,7 @@ import { Constants, Utils, YT, type Innertube } from 'youtubei.js/web';
 import { timed, trackLog } from '../trackLog';
 import { botguard } from './botguard';
 import { config } from '@/config';
-import { ytAuthSnapshot } from '@/extension/useYtAuth';
+import { confirmedYtIdentity, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { isLossless, summary } from '@/addons/format';
 import { mimeTypeFor, MEDIA_SCHEME, proxied } from '@/addons/media';
 import { addonStreamFor, clearAddonLookups, isAddonKey, streamForKey, type ResolvedAddonStream } from '@/addons/resolve';
@@ -29,7 +29,8 @@ import {
 } from '@/addons/upgrade';
 import { getInnertube, getSignedInnertube } from './innertube';
 import { HLS_MIME, iosAudioPlaylist, MediaAccessError, requestPlaybackSession, watchIosBuffering } from './iosAudio';
-import { NativeAudio, audioBridge, type DetachedAudio } from './nativeAudio';
+import { NativeAudio, NativePlaybackError, audioBridge, type DetachedAudio } from './nativeAudio';
+import type { NativeMetadata, NativeQueue, NativeSelection } from './nativeQueue';
 import { premiumRouteActive } from './premium';
 import {
   CLIENT_ATTEMPTS,
@@ -103,6 +104,8 @@ export interface TrackMeta {
 const LOOKUP_TIMEOUT_MS = 15_000;
 
 export interface LoadOptions {
+  /** Read the live queue after the route check, before starting AVPlayer. */
+  queue?: () => NativeQueue | undefined;
   startSec?: number;
   autoplay?: boolean;
   /** The listener explicitly retried the failed track. Never set by recovery or preloading. */
@@ -171,6 +174,9 @@ const FIRST_AUDIO_TIMEOUT_MS = 15_000;
 export class YouTubeEngine {
   readonly audio: HTMLAudioElement;
   readonly native?: NativeAudio;
+  onNativeTransition?: (item: NativeSelection) => void;
+  private readQueue?: LoadOptions['queue'];
+  private usingFormatFallback = false;
   private player: shaka.Player | null = null;
   private routeRevision?: Promise<number>;
   private adapter: SabrStreamingAdapter | null = null;
@@ -210,7 +216,17 @@ export class YouTubeEngine {
     if (bridge) {
       this.native = new NativeAudio(audio, bridge, (error) => {
         if (this.loading || !this.current) return;
-        if (error instanceof MediaAccessError) {
+        if (this.native?.ownsQueue || error instanceof NativePlaybackError) {
+          const { videoId } = this.current;
+          if (error instanceof NativePlaybackError && error.verification) this.verificationFor = videoId;
+          if (error instanceof NativePlaybackError && error.unsupportedFormat && !this.usingFormatFallback) {
+            void this.decodeNativeSelection(videoId, error);
+            return;
+          }
+          // Swift has already finished any recovery. Keep its queue alive
+          // for a subsequent remote Next, without fetching a second URL.
+          this.onFatal(videoId, error.message, false, audio.currentTime);
+        } else if (error instanceof MediaAccessError) {
           const { videoId } = this.current;
           const position = audio.currentTime;
           void this.stop();
@@ -219,6 +235,16 @@ export class YouTubeEngine {
           this.recoverPlainFile(error.message);
         }
       });
+      this.native.onTransition = (item) => {
+        ++this.generation;
+        this.loading = false;
+        this.usingFormatFallback = false;
+        this.current = { videoId: item.videoId, client: item.client, signed: item.signed };
+        this.onNativeTransition?.(item);
+      };
+      this.native.onReady = (metadata) => {
+        if (!this.loading && this.current) this.onRecovered(nativeTrack(this.current.videoId, metadata));
+      };
     }
     // Opus (itag 251) when the browser can decode it in MSE, AAC (140)
     // otherwise, which is Safari: unsupported, but it must not crash.
@@ -226,10 +252,19 @@ export class YouTubeEngine {
     this.preferredCodecs = opus ? ['opus', 'mp4a'] : ['mp4a'];
   }
 
-  attachNative(snapshot: DetachedAudio) {
-    const { videoId, client, signed } = snapshot;
-    this.current = { videoId, client, signed };
-    this.native?.attach(snapshot);
+  publishNativeQueue(queue: NonNullable<LoadOptions['queue']>) {
+    this.readQueue = queue;
+    this.native?.publish(queue());
+  }
+
+  attachNative(snapshot: DetachedAudio, queue?: LoadOptions['queue'], hydrate?: (latest: DetachedAudio) => void) {
+    this.readQueue = queue;
+    const adopt = ({ videoId, client, signed }: DetachedAudio) => { this.current = { videoId, client, signed }; };
+    if (!hydrate) adopt(snapshot);
+    return this.native?.attach(snapshot, hydrate && ((latest) => {
+      adopt(latest);
+      hydrate(latest);
+    }));
   }
 
   private async ensurePlayer(): Promise<shaka.Player> {
@@ -288,7 +323,7 @@ export class YouTubeEngine {
    * asks when it starts, as before.
    */
   async prepare(videoId: string | null): Promise<void> {
-    if (!config.ios) return;
+    if (!config.ios || this.native?.ownsQueue) return;
     if (!videoId || isAddonKey(videoId) || premiumRouteActive() || this.verificationFor === videoId) return forgetAhead();
     this.yt ??= await getInnertube();
     resolveAhead(this.yt, videoId, !metered() && !!(this.native || this.audio.canPlayType(HLS_MIME)));
@@ -296,6 +331,7 @@ export class YouTubeEngine {
 
   /** Pays the cold costs before the first tap (InnerTubeXResolver.warm): the session, the player script, BotGuard. */
   async warm(): Promise<void> {
+    if (this.native?.ownsQueue) return;
     this.yt ??= await getInnertube();
     // The iOS app's only client, VISIONOS, takes no BotGuard token.
     if (config.ios) return;
@@ -307,14 +343,38 @@ export class YouTubeEngine {
    * actually flowing; rejects with [UnplayableError] for a settled "no",
    * [SupersededError] if another load replaced this one.
    */
-  async load(
+  load(videoId: string, options: LoadOptions = {}): Promise<LoadedTrack> {
+    return this.loadTrack(videoId, options);
+  }
+
+  /** A later track can also require the bundled format decoder. Never
+   * repeat the failed native lookup or fetch a new URL for a refusal. */
+  private async decodeNativeSelection(videoId: string, error: NativePlaybackError) {
+    const startSec = this.audio.currentTime;
+    const load = this.loadTrack(videoId, {
+      startSec, autoplay: !this.audio.paused, queue: this.readQueue,
+      routeRevision: error.routeRevision === undefined ? undefined : Promise.resolve(error.routeRevision),
+    }, error);
+    const generation = this.generation;
+    try {
+      const track = await load;
+      if (generation === this.generation) this.onRecovered(track);
+    } catch (failure) {
+      if (generation === this.generation) this.onFatal(videoId, describe(failure), failure instanceof UnplayableError, startSec);
+    }
+  }
+
+  private async loadTrack(
     videoId: string,
-    { startSec = 0, autoplay = true, manualRetry = false, recovering = false, routeRevision, meta = null, inParty = false, youtubeOnly = false, isVideo = false }: LoadOptions = {},
+    { startSec = 0, autoplay = true, manualRetry = false, recovering = false, routeRevision, queue, meta = null, inParty = false, youtubeOnly = false, isVideo = false }: LoadOptions,
+    formatError?: NativePlaybackError,
   ): Promise<LoadedTrack> {
+    this.usingFormatFallback = !!formatError?.unsupportedFormat;
     const generation = ++this.generation;
     this.loading = true;
     this.abandonTrack();
     if (this.native) {
+      this.readQueue = queue;
       this.routeRevision = routeRevision ?? audioBridge()?.audioRouteRevision?.().catch(() => -1);
       if (!recovering) this.native.select(autoplay, startSec);
     }
@@ -329,6 +389,37 @@ export class YouTubeEngine {
         this.checkCurrent(generation);
         if (!resolved) throw new UnplayableError('The addon has no stream for this track');
         return await this.startAddonStream(player, videoId, resolved, meta, startSec, autoplay, generation);
+      }
+      // The iOS transport resolves and renews its own streams. A suspended
+      // page must never time out a still-moving player or reissue its URL.
+      if (this.native?.ownsQueue && !this.usingFormatFallback) {
+        const revision = await this.routeRevision;
+        this.checkCurrent(generation);
+        const auth = ytAuthSnapshot();
+        const signed = premiumRouteActive() || (manualRetry && this.verificationFor === videoId && auth.signedIn);
+        this.current = { videoId, client: 'VISIONOS', signed };
+        this.direct = null;
+        try {
+          await this.native.load(null, startSec, meta?.durationSec ?? 0, {
+            ...this.current, ...(meta && { title: meta.title, artist: meta.artist, artwork: meta.artworkUrl }),
+            ...nativeAccount(auth),
+          }, revision, queue?.());
+          this.checkCurrent(generation);
+          this.verificationFor = null;
+          const track = nativeTrack(videoId, this.native.metadataFromPlayer, meta);
+          const label = this.audio.paused ? 'loaded paused' : 'playing';
+          trackLog.i(`${label} via ${track.client}, ${track.format} after ${Math.round(performance.now() - started)}ms`, videoId);
+          return track;
+        } catch (error) {
+          this.checkCurrent(generation);
+          if (error instanceof NativePlaybackError && error.verification) this.verificationFor = videoId;
+          // Only a format requiring the bundled player's decoder may need
+          // web assistance. A server refusal must never take this path.
+          if (!(error instanceof NativePlaybackError && error.unsupportedFormat)) throw error;
+          this.usingFormatFallback = true;
+          startSec = this.audio.currentTime;
+          this.native.stop(true);
+        }
       }
       // A YouTube Music track: its addon copy is looked for from the start
       // (SourceResolver). A track put back on YouTube's own copy isn't.
@@ -445,7 +536,7 @@ export class YouTubeEngine {
             else this.audio.pause();
             await player?.unload(false);
             this.checkCurrent(generation);
-            if (error instanceof MediaAccessError) throw error;
+            if (error instanceof MediaAccessError || error instanceof NativePlaybackError) throw error;
           }
           lastError = error;
           // A response asked for ahead of time may have gone stale (its URL is
@@ -961,8 +1052,8 @@ export class YouTubeEngine {
     const loadNative = async (url: string) => {
       const revision = await this.routeRevision;
       this.checkCurrent(generation);
-      const source = { videoId, client, signed };
-      return startup(this.native!.load(url, startSec, info.basic_info?.duration ?? 0, source, revision), 'iOS audio playback');
+      const source = { videoId, client, signed, ...(this.native?.ownsQueue && nativeAccount(ytAuthSnapshot())) };
+      return startup(this.native!.load(url, startSec, info.basic_info?.duration ?? 0, source, revision, this.readQueue?.()), 'iOS audio playback');
     };
     const master = info.streaming_data?.hls_manifest_url;
     if (master && (this.native || this.audio.canPlayType(HLS_MIME))) {
@@ -1281,12 +1372,37 @@ export class YouTubeEngine {
     this.current = null;
     this.direct = null;
     this.addonPlaying = null;
+    this.readQueue = undefined;
     this.native?.stop();
     await this.player?.unload(!config.ios);
     this.adapter?.dispose();
     this.adapter = null;
     collectGarbage();
   }
+}
+
+function nativeAccount(auth: ReturnType<typeof ytAuthSnapshot>) {
+  const historyProfile = confirmedYtIdentity();
+  return {
+    hasAccount: auth.signedIn,
+    ...(auth.signedIn && auth.active && { channelId: auth.active.id }),
+    ...(auth.signedIn && auth.active?.profileId && { playbackProfile: auth.active.profileId }),
+    ...(historyProfile && { historyProfile }),
+  };
+}
+
+function nativeTrack(videoId: string, metadata?: NativeMetadata, meta?: TrackMeta | null): LoadedTrack {
+  const artwork = metadata?.artwork || meta?.artworkUrl;
+  return {
+    videoId, client: 'VISIONOS', addon: null,
+    title: meta?.title || metadata?.title || '',
+    author: meta?.artist || metadata?.artist || '',
+    durationSec: metadata?.duration || meta?.durationSec || 0,
+    thumbnails: artwork ? [{ url: artwork, width: 0, height: 0 }] : [],
+    format: metadata?.format ? metadata.format + ' direct' : 'AAC direct',
+    stream: { mode: 'direct', codec: 'AAC', itag: null, bitrateKbps: null, sampleRateHz: null, channels: null },
+    loudnessDb: null,
+  };
 }
 
 /** The codec under its usual name rather than its RFC 6381 string (the phone's codecLabel). */

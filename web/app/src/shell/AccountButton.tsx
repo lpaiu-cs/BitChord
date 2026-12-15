@@ -80,7 +80,7 @@ export function AccountButton() {
       </button>
     );
   }
-  if (!auth.active) {
+  if (!auth.active && !auth.needsChannelSelection) {
     // Signed in to the browser, but the account couldn't be read (the reason is on the Extension page).
     return (
       <button
@@ -105,9 +105,9 @@ export function AccountButton() {
         aria-expanded={anchor !== null}
         onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}
       >
-        <Avatar src={active.avatarUrl} name={active.name} size={24} />
-        <span className="min-w-0 flex-1 truncate">{active.name}</span>
-        {multiple && <ChevronsUpDown size={14} strokeWidth={2} className="flex-none text-secondary" />}
+        {active && <Avatar src={active.avatarUrl} name={active.name} size={24} />}
+        <span className="min-w-0 flex-1 truncate">{active?.name ?? 'Choose YouTube Channel'}</span>
+        {(multiple || !active) && <ChevronsUpDown size={14} strokeWidth={2} className="flex-none text-secondary" />}
       </button>
       {anchor && (
         <Menu anchor={anchor} placement="above-start" onClose={close} label="Account">
@@ -117,12 +117,12 @@ export function AccountButton() {
               {account.channels.map((channel) => (
                 <MenuItem
                   key={channel.id}
-                  checked={channel.id === active.id}
+                  checked={channel.id === active?.id}
                   icon={<Avatar src={channel.avatarUrl} name={channel.name} size={20} />}
                   trailing={channel.brand ? 'Brand' : undefined}
                   onSelect={() => {
                     close();
-                    if (channel.id !== active.id) select.mutate(channel.id);
+                    if (channel.id !== active?.id) select.mutate(channel.id);
                   }}
                 >
                   {channel.name}

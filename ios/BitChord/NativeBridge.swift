@@ -39,6 +39,12 @@ final class BridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
     @MainActor
     private static func handle(_ method: String, _ params: [String: Any], _ controller: WebViewController) async throws -> Any {
         switch method {
+        case "playback.session":
+            return await controller.streamResolver.sessionToken() as Any? ?? NSNull()
+        case "playback.confirm":
+            guard let nonce = params["session"] as? String else { return false }
+            return await controller.streamResolver.confirm(session: nonce, channel: params["channelId"] as? String,
+                                                           profile: params["profileId"] as? String)
         case "cookies.getAll":
             let cookies: [HTTPCookie]
             if let raw = params["url"] as? String, let url = URL(string: raw) {
@@ -54,12 +60,15 @@ final class BridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
             return controller.store.get(params["keys"] as? [String])
         case "storage.set":
             try controller.store.set(params["items"] as? [String: Any] ?? [:])
+            controller.streamResolver.preferencesChanged()
             return NSNull()
         case "storage.remove":
             try controller.store.remove(params["keys"] as? [String] ?? [])
+            controller.streamResolver.preferencesChanged()
             return NSNull()
         case "storage.clear":
             try controller.store.clear()
+            controller.streamResolver.preferencesChanged()
             return NSNull()
 
         case "tabs.open":

@@ -8,6 +8,7 @@ import Network
 /// motion artwork stay still on a metered link as they do in Chrome.
 @MainActor
 final class NetworkWatch {
+    private(set) var available = true
     private(set) var expensive = false
     private(set) var constrained = false
     var onChange: (() -> Void)?
@@ -16,10 +17,12 @@ final class NetworkWatch {
 
     func start() {
         monitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
             let expensive = path.isExpensive
             let constrained = path.isConstrained
             Task { @MainActor in
-                guard let self, self.expensive != expensive || self.constrained != constrained else { return }
+                guard let self, self.available != available || self.expensive != expensive || self.constrained != constrained else { return }
+                self.available = available
                 self.expensive = expensive
                 self.constrained = constrained
                 self.onChange?()

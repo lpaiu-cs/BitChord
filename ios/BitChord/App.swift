@@ -12,9 +12,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     ) -> Bool {
         Self.setUpAudioSession()
         // iOS resets the audio session when its media services restart, back
-        // to a category that stops with the screen lock: set it again. A call
-        // or Siri pausing the music is WebKit's to handle (it pauses and, when
-        // iOS says so, resumes the element), so nothing more is done here.
+        // to a category that stops with the screen lock. NativeAudioPlayer
+        // handles interruptions and the listener's intent to resume.
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification,
             object: AVAudioSession.sharedInstance(),
