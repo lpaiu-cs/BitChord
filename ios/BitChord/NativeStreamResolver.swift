@@ -20,21 +20,106 @@ final class NativeStreamResolver {
     typealias Object = [String: Any]
     typealias Fetch = @MainActor (URLRequest) async throws -> (Data, HTTPURLResponse)
     private let cookieJar: CookieJar
+    private let readCookies: @MainActor () async -> [HTTPCookie]
     private let store: KeyValueStore?
     private let fetch: Fetch
     private let timeout: UInt64
     private var visitor: (data: String, webVersion: String)?
 
-    init(cookieJar: CookieJar, store: KeyValueStore? = nil, timeout: UInt64 = 15_000_000_000, fetch: Fetch? = nil) {
+    init(cookieJar: CookieJar, store: KeyValueStore? = nil, timeout: UInt64 = 15_000_000_000,
+         cookies: (@MainActor () async -> [HTTPCookie])? = nil, fetch: Fetch? = nil) {
         self.cookieJar = cookieJar
+        self.readCookies = cookies ?? { await cookieJar.all() }
         self.store = store
         self.timeout = timeout
         self.fetch = fetch ?? { try await StreamTransport.load($0) }
     }
 
+    /// The account reader in the isolated bridge retains a random nonce
+    /// alongside its account list. Never expose session cookies, their
+    /// fingerprint, or this nonce to the app page or persistent storage.
+    struct Identity: Hashable {
+        let channel: String
+        let profile: String
+        fileprivate let generation: UUID
+    }
+
+    private var sessionFingerprint: SHA256.Digest?
+    private var sessionNonce: String?
+    private var currentIdentity: Identity?
+    var identityDidChange: (() -> Void)?
+
+    private func replaceIdentity(_ next: Identity?) {
+        guard currentIdentity != next else { return }
+        let previous = currentIdentity
+        currentIdentity = next
+        guard let previous else { return }
+        for (key, lookup) in pending where key.identity == previous {
+            finish(key, lookup, .failure(NativeStreamError.verification))
+        }
+        identityDidChange?()
+    }
+
+    /// SIDCC rotates normally. Only cookies that identify the login
+    /// sessions matter, including changes to other slots in the same jar.
+    private func observe(_ cookies: [HTTPCookie]) {
+        let names: Set<String> = ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID", "SID", "__Secure-1PSID", "__Secure-3PSID"]
+        let records = cookies.filter {
+            let domain = $0.domain.lowercased()
+            return names.contains($0.name) && (domain == "youtube.com" || domain.hasSuffix(".youtube.com"))
+        }.map { [$0.domain, $0.path, $0.name, $0.value] }.sorted { $0.lexicographicallyPrecedes($1) }
+        let data = try? JSONEncoder().encode(records)
+        let fingerprint = records.isEmpty ? nil : data.map { SHA256.hash(data: $0) }
+        guard fingerprint != sessionFingerprint else { return }
+        sessionFingerprint = fingerprint
+        sessionNonce = fingerprint == nil ? nil : UUID().uuidString
+        replaceIdentity(nil)
+    }
+
+    func sessionToken() async -> String? {
+        observe(await readCookies())
+        return sessionNonce
+    }
+
+    /// Only the isolated account reader can confirm the profile. A stale
+    /// result cannot reassign a login slot after a sign-out or switch.
+    func confirm(session: String, channel: String?, profile: String?) async -> Bool {
+        guard await sessionToken() == session else { return false }
+        guard let channel, let profile, profile.range(of: #"^[a-f0-9]{64}\z"#, options: .regularExpression) != nil else {
+            replaceIdentity(nil)
+            return true
+        }
+        guard permitsChannel(channel) else { return false }
+        if identity(channel: channel, profile: profile) == nil {
+            replaceIdentity(Identity(channel: channel, profile: profile, generation: UUID()))
+        }
+        return true
+    }
+
+    func preferencesChanged() {
+        if let currentIdentity, !permitsChannel(currentIdentity.channel) { replaceIdentity(nil) }
+    }
+
+    func identity(channel: String?, profile: String?) -> Identity? {
+        guard let currentIdentity, currentIdentity.profile == profile,
+              currentIdentity.channel == channel, permitsChannel(channel) else { return nil }
+        return currentIdentity
+    }
+
+    func isCurrent(_ identity: Identity?) -> Bool {
+        guard let identity else { return false }
+        return currentIdentity == identity && permitsChannel(identity.channel)
+    }
+
+    func validate(_ identity: Identity?) async -> Bool {
+        guard isCurrent(identity) else { return false }
+        _ = await sessionToken()
+        return isCurrent(identity)
+    }
+
     private struct Key: Hashable {
         let videoId: String
-        let channel: String?
+        let identity: Identity?
     }
 
     private final class Lookup {
@@ -46,11 +131,11 @@ final class NativeStreamResolver {
 
     /// A tap on an item being prepared shares that request. Cancel just this
     /// caller unless it was the last one. Never reuse a completed stream URL.
-    func resolveSource(videoId: String, signed: Bool, channelId: String? = nil) async throws -> NativeStreamSource {
+    func resolveSource(videoId: String, signed: Bool, identity: Identity? = nil) async throws -> NativeStreamSource {
         try Task.checkCancellation()
         guard NativeQueueEntry.validVideo(videoId) else { throw NativeStreamError.unavailable }
-        guard !signed || permitsChannel(channelId) else { throw NativeStreamError.verification }
-        let key = Key(videoId: videoId, channel: signed ? channelId : nil)
+        guard !signed || isCurrent(identity) else { throw NativeStreamError.verification }
+        let key = Key(videoId: videoId, identity: signed ? identity : nil)
         let token = UUID()
         let source: NativeStreamSource = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -80,7 +165,7 @@ final class NativeStreamResolver {
             }
         }
         try Task.checkCancellation()
-        guard !signed || permitsChannel(channelId) else { throw NativeStreamError.verification }
+        if signed, !(await validate(identity)) { throw NativeStreamError.verification }
         return source
     }
 
@@ -96,7 +181,7 @@ final class NativeStreamResolver {
     private func resolve(_ key: Key) async throws -> NativeStreamSource {
         let response = try await youtube(player: true, body: [
             "videoId": key.videoId, "playbackContext": ["contentPlaybackContext": Object()]
-        ], channel: key.channel)
+        ], identity: key.identity)
         guard let status = response["playabilityStatus"] as? Object, let code = status["status"] as? String else {
             throw NativeStreamError.transient
         }
@@ -132,6 +217,7 @@ final class NativeStreamResolver {
     }
 
     private func mediaURL(_ streams: Object) async throws -> URL {
+        var playlistFailed = false
         if let master = NativeAudioPlayer.mediaURL(streams["hlsManifestUrl"] as? String) {
             do {
                 let (data, http) = try await load(URLRequest(url: master, timeoutInterval: 5))
@@ -140,6 +226,7 @@ final class NativeStreamResolver {
                     return url
                 }
             } catch NativeStreamError.transient {
+                playlistFailed = true
                 // A missing playlist can still have a direct AAC file in this
                 // response. A server refusal or cancellation must never fall through.
                 try Task.checkCancellation()
@@ -154,7 +241,7 @@ final class NativeStreamResolver {
             return (url, original, file["bitrate"] as? Int ?? 0)
         }
         guard let chosen = audio.max(by: { a, b in a.1 == b.1 ? a.2 < b.2 : !a.1 }) else {
-            throw NativeStreamError.unsupportedFormat
+            throw playlistFailed ? NativeStreamError.transient : NativeStreamError.unsupportedFormat
         }
         return chosen.0
     }
@@ -226,7 +313,7 @@ final class NativeStreamResolver {
 
     /// First-party endpoints only. Only the selected account's player and
     /// watch requests may carry cookies. Never send them to a media host.
-    func youtube(player: Bool, body: Object, channel: String?) async throws -> Object {
+    func youtube(player: Bool, body: Object, identity: Identity?) async throws -> Object {
         let session = try await session()
         let origin = "https://www.youtube.com"
         let endpoint = player ? "player" : "next"
@@ -253,14 +340,19 @@ final class NativeStreamResolver {
         var payload = body
         payload["context"] = ["client": client]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        if let channel {
-            let cookies = await cookieJar.cookies(for: url)
-            guard permitsChannel(channel) else { throw NativeStreamError.verification }
-            try Self.authorize(&request, channel: channel, cookies: cookies)
+        if let identity {
+            // Validate the exact cookie snapshot used to build this request.
+            let cookies = await readCookies()
+            observe(cookies)
+            try Task.checkCancellation()
+            guard isCurrent(identity) else { throw NativeStreamError.verification }
+            try Self.authorize(&request, channel: identity.channel,
+                               cookies: cookies.filter { CookieJar.matches($0, url: url) })
         }
         let (data, response) = try await load(request)
-        if let channel {
-            guard permitsChannel(channel) else { throw NativeStreamError.verification }
+        if let identity {
+            guard await validate(identity) else { throw NativeStreamError.verification }
+            try Task.checkCancellation()
             await cookieJar.keep(from: response, for: url)
             try Task.checkCancellation()
         }

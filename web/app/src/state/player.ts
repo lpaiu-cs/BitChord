@@ -7,7 +7,7 @@ import { toast } from './toast';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
 import { audioBridge } from '@/playback/youtube/nativeAudio';
-import { nativeQueue, reconcileQueue, type NativeSelection } from '@/playback/youtube/nativeQueue';
+import { isNativePlayable, nativeQueue, reconcileQueue, type NativeSelection } from '@/playback/youtube/nativeQueue';
 import { holdAcrossGaps, playbackDuration } from '@/lib/iosApp';
 import { queryClient } from '@/lib/queryClient';
 import { extendStation } from '@/playback/queue/builder';
@@ -683,14 +683,19 @@ function convertMusicOnly(at: number): Promise<void> {
     console.warn('[music-only] inactive (setting off or in party)');
     return Promise.resolve();
   }
-  const entry = usePlayer.getState().queue[at];
+  const { queue, index } = usePlayer.getState();
+  const entry = queue[at];
   if (!entry) return Promise.resolve();
   if (musicOnlyAnswered.has(entry.track.videoId)) {
     console.warn('[music-only] already answered', entry.track.videoId);
     return Promise.resolve();
   }
   const videoId = entry.track.videoId;
-  const running = musicOnlyPending.get(videoId);
+  // React Query shares the lookup by video. Applying its result belongs
+  // to a specific row and selection, including duplicate videos.
+  const selection = index === at ? loadToken : null;
+  const key = JSON.stringify([entry.entryId, videoId, selection]);
+  const running = musicOnlyPending.get(key);
   if (running) return running;
   const run = (async () => {
     try {
@@ -702,9 +707,14 @@ function convertMusicOnly(at: number): Promise<void> {
       }
       if (!musicOnlyActive()) return;
       const current = usePlayer.getState();
-      const now = current.queue[at];
-      // The queue may have moved while the lookup ran; only replace the same row.
-      if (!now || now.entryId !== entry.entryId || now.track.videoId !== videoId) return;
+      // A move or a removal above the target can shift its index while
+      // the lookup is in flight. Follow this occurrence, not another copy.
+      const slot = current.queue.findIndex((row) => row.entryId === entry.entryId);
+      const now = current.queue[slot];
+      if (!now || now.track.videoId !== videoId) return;
+      // Swift may already have started this row from the lock screen or
+      // at end-of-track. A speculative lookup cannot change its live ID.
+      if (current.index === slot && decks?.[active]?.engine.native?.ownsQueue && selection !== loadToken) return;
       const track: Track = {
         ...cut,
         index: now.track.index,
@@ -712,24 +722,50 @@ function convertMusicOnly(at: number): Promise<void> {
         thumbnail: cut.thumbnail ?? now.track.thumbnail,
       };
       const aliases = [...new Set([...(now.aliasVideoIds ?? []), videoId])];
-      usePlayer.setState({ queue: current.queue.map((e, i) => (i === at ? { ...now, track, aliasVideoIds: aliases } : e)) });
-      musicOnlyAnswered.add(videoId);
       musicOnlyAnswered.add(cut.videoId);
+      usePlayer.setState({ queue: current.queue.map((e, i) => (i === slot ? { ...now, track, aliasVideoIds: aliases } : e)) });
       console.warn('[music-only] converted', videoId, '->', cut.videoId, cut.title);
       trackLog.i(`music only: '${now.track.title}' plays as its catalogue song`, cut.videoId);
     } finally {
-      musicOnlyPending.delete(videoId);
+      musicOnlyPending.delete(key);
     }
   })();
-  musicOnlyPending.set(videoId, run);
+  musicOnlyPending.set(key, run);
   return run;
+}
+
+/** Match the native queue, which omits unavailable catalogue placeholders. */
+function nativeNeighbor(step: 1 | -1): number {
+  const { queue, index } = usePlayer.getState();
+  let at = index + step;
+  while (queue[at] && !isNativePlayable(queue[at]!)) at += step;
+  return at;
+}
+
+function skipNative(action: 'next' | 'previous'): boolean {
+  const native = decks?.[active]?.engine.native;
+  if (!native?.ownsQueue) return false;
+  if (musicOnlyActive() && (action === 'next' || (getShownPlayhead()?.sec ?? 0) <= BACK_RESTARTS_AFTER_SEC)) {
+    const { queue, repeat } = usePlayer.getState();
+    const at = nativeNeighbor(action === 'next' ? 1 : -1);
+    const target = queue[at];
+    // At a wrap, the normal timeline logic also consumes played user rows.
+    if (!target && repeat !== 'off') return false;
+    if (target && !musicOnlyAnswered.has(target.track.videoId)) {
+      // startAt waits for the shared lookup, then loads only the selected
+      // recording in Swift. Ready queue slots still use native skipping.
+      void startAt(at).then(intent);
+      return true;
+    }
+  }
+  return native.skip(action);
 }
 
 /** Converts the row after the playing one, so a crossfade or blend can start the song, not the video. */
 function convertNextMusicOnly(): void {
   if (!musicOnlyActive()) return;
   const { index } = usePlayer.getState();
-  if (index >= 0) void convertMusicOnly(index + 1);
+  if (index >= 0) void convertMusicOnly(decks?.[active]?.engine.native?.ownsQueue ? nativeNeighbor(1) : index + 1);
 }
 
 // ---- Listen Together's two doors (playback/PartySync.kt) ----------------------------
@@ -971,15 +1007,13 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   next() {
     set((s) => ({ nextPulse: s.nextPulse + 1 }));
-    const native = decks?.[active]?.engine.native;
-    if (native?.ownsQueue && native.skip('next')) return;
+    if (skipNative('next')) return;
     void advance(false).then(intent);
   },
 
   previous() {
     set((s) => ({ prevPulse: s.prevPulse + 1 }));
-    const native = decks?.[active]?.engine.native;
-    if (native?.ownsQueue && native.skip('previous')) return;
+    if (skipNative('previous')) return;
     const { index, queue, repeat } = get();
     // On iOS a restored song has a position before it has an audio element.
     const sec = config.ios ? getShownPlayhead()?.sec : getAudio()?.currentTime;
@@ -1153,15 +1187,18 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     // A video already playing is swapped for its song, at the same position.
     const audio = getAudio();
     const swapping = !!audio && (status === 'playing' || status === 'paused' || status === 'buffering' || status === 'error');
-    const startSec = audio?.currentTime ?? 0;
-    const autoplay = status !== 'paused';
-    const before = get().queue[index]?.track.videoId;
-    void convertMusicOnly(index).then(() => {
-      const state = get();
-      if (!swapping || state.index !== index || state.queue[index]?.track.videoId === before) return;
-      void startAt(index, { startSec, autoplay });
-    });
-    void convertMusicOnly(index + 1);
+    const before = get().queue[index];
+    const token = loadToken;
+    if (swapping || !decks?.[active]?.engine.native?.ownsQueue) {
+      void convertMusicOnly(index).then(() => {
+        const state = get();
+        const entry = state.queue[state.index];
+        if (!swapping || token !== loadToken || !entry || entry.entryId !== before?.entryId ||
+            entry.track.videoId === before.track.videoId) return;
+        void startAt(state.index, { startSec: audio.currentTime, autoplay: state.status !== 'paused' });
+      });
+    }
+    convertNextMusicOnly();
   },
 }));
 
@@ -1306,8 +1343,9 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     if (musicOnlyActive()) {
       await convertMusicOnly(at);
       if (token !== loadToken) return;
-      const converted = usePlayer.getState().queue[at];
-      if (!converted) return;
+      const current = usePlayer.getState();
+      const converted = current.queue[current.index];
+      if (!converted || converted.entryId !== entry.entryId) return;
       if (converted.track.videoId !== entry.track.videoId) {
         entry = converted;
         usePlayer.setState({ nowPlaying: hintOf(entry.track, entry.aliasVideoIds) });
@@ -1490,6 +1528,8 @@ if (config.ios) {
       if (s.queue !== prev.queue || s.repeat !== prev.repeat || s.autoplay !== prev.autoplay ||
           s.playlistPage !== prev.playlistPage || s.preferMusicOnly !== prev.preferMusicOnly) {
         engine.publishNativeQueue(currentNativeQueue);
+        // A late Play Next or reorder can replace the row being prepared.
+        if (s.queue !== prev.queue && s.queue[s.index]?.entryId === prev.queue[prev.index]?.entryId) convertNextMusicOnly();
       }
       return;
     }

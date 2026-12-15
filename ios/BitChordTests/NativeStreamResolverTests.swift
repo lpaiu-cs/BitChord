@@ -30,11 +30,11 @@ final class NativeStreamResolverTests: XCTestCase {
 
     private func resolver(timeout: UInt64 = 15_000_000_000,
                           answer: @escaping @MainActor (URLRequest) async throws -> (Data, Int)) -> NativeStreamResolver {
-        NativeStreamResolver(cookieJar: CookieJar(), timeout: timeout) { request in
+        NativeStreamResolver(cookieJar: CookieJar(), timeout: timeout, fetch: { request in
             let url = try XCTUnwrap(request.url)
             let (data, status) = url.path == "/sw.js_data" ? (try self.session(), 200) : try await answer(request)
             return (data, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
-        }
+        })
     }
 
     private func expect(_ error: NativeStreamError, from subject: NativeStreamResolver,
@@ -45,6 +45,83 @@ final class NativeStreamResolverTests: XCTestCase {
         } catch let actual {
             XCTAssertEqual(actual as? NativeStreamError, error, file: file, line: line)
         }
+    }
+
+    func testTemporaryPlaylistFailureKeepsHLSOnlyTrackRetryable() async throws {
+        let response = try player(["hlsManifestUrl": master])
+        let subject = resolver { request in
+            request.url?.host == "www.youtube.com" ? (response, 200) : (Data(), 503)
+        }
+        await expect(.transient, from: subject)
+    }
+
+    func testReusedSlotDoesNotInheritSignedPlaybackOrRadio() async throws {
+        func cookie(_ name: String, _ value: String) throws -> HTTPCookie {
+            try XCTUnwrap(HTTPCookie(properties: [
+                .name: name, .value: value, .domain: ".youtube.com", .path: "/"
+            ]))
+        }
+        let firstProfile = String(repeating: "a", count: 64)
+        let secondProfile = String(repeating: "b", count: 64)
+        let slot = "0:own"
+        var jar = [try cookie("SAPISID", "first"), try cookie("SID", "a")]
+        var sent = 0
+        var switchDuringResponse = false
+        let response = try player(["adaptiveFormats": [["url": file, "mimeType": "audio/mp4; codecs=mp4a"]]])
+        let subject = NativeStreamResolver(cookieJar: CookieJar(), cookies: { jar }) { request in
+            let url = try XCTUnwrap(request.url)
+            let http = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            if url.path == "/sw.js_data" { return (try self.session(), http) }
+            sent += 1
+            if switchDuringResponse { jar = [] }
+            return (response, http)
+        }
+        let sessionA = await subject.sessionToken()
+        let a = try XCTUnwrap(sessionA)
+        XCTAssertNil(subject.identity(channel: slot, profile: firstProfile))
+        let confirmed = await subject.confirm(session: a, channel: slot, profile: firstProfile)
+        XCTAssertTrue(confirmed)
+        let first = try XCTUnwrap(subject.identity(channel: slot, profile: firstProfile))
+        jar.append(try cookie("SIDCC", "rotating"))
+        jar.reverse()
+        let same = await subject.validate(first)
+        XCTAssertTrue(same)
+        _ = try await subject.resolveSource(videoId: video, signed: true, identity: first)
+        XCTAssertEqual(sent, 1)
+
+        // No change callback has arrived. The exact jar used when sending
+        // must reject the old profile even though the slot stayed 0:own.
+        jar = [try cookie("SAPISID", "second"), try cookie("SID", "b")]
+        do {
+            _ = try await subject.resolveSource(videoId: video, signed: true, identity: first)
+            XCTFail("Used a reassigned login slot")
+        } catch { XCTAssertEqual(error as? NativeStreamError, .verification) }
+        XCTAssertFalse(subject.isCurrent(first))
+        XCTAssertEqual(sent, 1)
+        let stale = await subject.confirm(session: a, channel: slot, profile: firstProfile)
+        XCTAssertFalse(stale)
+        let sessionB = await subject.sessionToken()
+        let b = try XCTUnwrap(sessionB)
+        XCTAssertNotEqual(a, b)
+        let confirmedB = await subject.confirm(session: b, channel: slot, profile: secondProfile)
+        XCTAssertTrue(confirmedB)
+        let second = try XCTUnwrap(subject.identity(channel: slot, profile: secondProfile))
+        do {
+            _ = try await subject.radio(videoId: video, identity: first)
+            XCTFail("Requested a mix as the wrong account")
+        } catch { XCTAssertEqual(error as? NativeStreamError, .verification) }
+        XCTAssertEqual(sent, 1)
+        _ = try await subject.resolveSource(videoId: video, signed: true, identity: second)
+        XCTAssertEqual(sent, 2)
+
+        // Sign out between sending the request and processing the response.
+        switchDuringResponse = true
+        do {
+            _ = try await subject.resolveSource(videoId: video, signed: true, identity: second)
+            XCTFail("Accepted a stale response")
+        } catch { XCTAssertEqual(error as? NativeStreamError, .verification) }
+        XCTAssertFalse(subject.isCurrent(second))
+        XCTAssertEqual(sent, 3)
     }
 
     func testSignedHeadersStayOnYouTubeAndUseSelectedChannel() throws {

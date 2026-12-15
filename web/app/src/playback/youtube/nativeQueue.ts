@@ -43,7 +43,7 @@ export interface NativeSelection extends NativeMetadata {
   autoplay?: boolean;
 }
 
-function playable({ track }: QueueEntry): boolean {
+export function isNativePlayable({ track }: QueueEntry): boolean {
   return !track.unavailable && /^[\w-]{11}$/.test(track.videoId);
 }
 
@@ -57,7 +57,7 @@ export function nativeQueue({ queue, index, repeat, autoplay }: {
     allowRadio: !hasContinuation && !inParty && autoplay && repeat === 'off',
     // Placeholders for unmatched catalogue entries are not playable IDs.
     // They must not cause Swift to reject the whole queue.
-    entries: queue.filter(playable).map(({ entryId, tier, track }) => ({
+    entries: queue.filter(isNativePlayable).map(({ entryId, tier, track }) => ({
       entryId, tier, videoId: track.videoId, title: track.title,
       artist: track.artists.map((a) => a.name).join(', '),
       artwork: track.thumbnail, duration: track.durationSec ?? 0,
@@ -90,7 +90,7 @@ export function reconcileQueue(saved: QueueEntry[], item: NativeSelection) {
     if (queue.some((row) => existing.has(row.entryId))) {
       const live = new Set(queue.map((row) => row.entryId));
       saved.forEach((row, at) => {
-        if (!playable(row) && !live.has(row.entryId)) queue.splice(at, 0, row);
+        if (!isNativePlayable(row) && !live.has(row.entryId)) queue.splice(at, 0, row);
       });
     }
   }
@@ -107,7 +107,11 @@ export function reconcileQueue(saved: QueueEntry[], item: NativeSelection) {
   if (index < 0 || queue[index]!.track.videoId !== item.videoId) {
     // Playback is already audible. Keep the live item controllable even
     // if a local copy was missing, stale or from a previous document.
-    const row = restoreRow({ ...item, tier: 'context' });
+    // A queued Music Only update and a native transition may cross. Keep
+    // the occurrence's source and tier when Swift selected the original.
+    const previous = queue[index];
+    const row = restoreRow({ ...item, tier: previous?.tier ?? 'context' });
+    if (previous) row.source = previous.source;
     queue = [...queue];
     if (index < 0) index = queue.length;
     queue[index] = row;

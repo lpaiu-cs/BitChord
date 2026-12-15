@@ -1383,6 +1383,7 @@ function nativeAccount(auth: ReturnType<typeof ytAuthSnapshot>) {
   return {
     hasAccount: auth.signedIn,
     ...(auth.signedIn && auth.active && { channelId: auth.active.id }),
+    ...(auth.signedIn && auth.active?.profileId && { playbackProfile: auth.active.profileId }),
     ...(historyProfile && { historyProfile }),
   };
 }

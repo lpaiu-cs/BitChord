@@ -4,7 +4,7 @@ import type { NativeMetadata, NativeQueue, NativeSelection } from './nativeQueue
 
 type Source = {
   videoId: string; client: PlayerClientName; signed: boolean;
-  hasAccount?: boolean; channelId?: string; historyProfile?: string;
+  hasAccount?: boolean; channelId?: string; playbackProfile?: string; historyProfile?: string;
 } & Partial<Omit<NativeMetadata, 'duration'>>;
 export type DetachedAudio = Source & Pick<AudioEvent, 'id' | 'position' | 'duration' | 'paused' | 'revision'> &
   Partial<NativeQueue> & { sequence?: number; playedEntryIds?: string[] };
@@ -67,6 +67,7 @@ export function audioBridge(): AudioBridge | undefined {
 export class NativeAudio {
   private id = '';
   private entryId?: string;
+  private videoId?: string;
   private sequence = 0;
   metadataFromPlayer?: NativeMetadata;
   onTransition?: (selection: NativeSelection) => void;
@@ -81,6 +82,9 @@ export class NativeAudio {
    * identifies the item within the session, even for repeat-one. */
   publish(queue: NativeQueue | undefined) {
     if (!this.ownsQueue || !this.id || !queue || (this.entryId && this.entryId !== queue.entryId)) return;
+    // A Music Only switch keeps the entry but loads a different recording.
+    // Swift accepts edits only for this session's current pair of IDs.
+    if (queue.entries.find((row) => row.entryId === queue.entryId)?.videoId !== this.videoId) return;
     this.entryId = queue.entryId;
     void this.send('queue', queue);
   }
@@ -150,6 +154,7 @@ export class NativeAudio {
     this.id = snapshot.id;
     this.sequence = snapshot.sequence ?? 0;
     this.entryId = snapshot.entryId;
+    this.videoId = snapshot.videoId;
     this.metadataFromPlayer = metadataOf(snapshot);
     this.revision = snapshot.revision;
     this.position = snapshot.position;
@@ -174,6 +179,7 @@ export class NativeAudio {
     this.unsubscribe = this.bridge.onAudio((event) => this.receive(event));
     const started = new Promise<void>((resolve, reject) => { this.pending = { resolve, reject }; });
     this.entryId = queue?.entryId;
+    this.videoId = source.videoId;
     void this.send('load', { ...(url && { url }), position, autoplay, duration, routeRevision, ...source,
       ...(queue && { entryId: queue.entryId }) });
     this.publish(queue);
@@ -194,7 +200,7 @@ export class NativeAudio {
     const id = this.id;
     this.id = '';
     this.sequence = 0;
-    this.entryId = this.metadataFromPlayer = undefined;
+    this.videoId = this.entryId = this.metadataFromPlayer = undefined;
     this.revision = 0;
     this.moving = this.ready = false;
     this.pending?.reject(new DOMException('Playback replaced', 'AbortError'));
@@ -276,6 +282,7 @@ export class NativeAudio {
         // rejected on sequence mismatch. Adopt the accepted revision.
         this.revision = e.revision;
         this.entryId = e.entryId;
+        this.videoId = e.videoId;
         this.ended = this.seeking = this.failed = this.moving = this.ready = false;
         this.position = e.position;
         this.duration = e.duration;

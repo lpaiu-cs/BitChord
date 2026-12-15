@@ -3,11 +3,11 @@ import Foundation
 extension NativeStreamResolver {
     /// Match youtubeRadio's WEB mix, then the watch page's related videos
     /// when there is no mix. A refusal never triggers a different request.
-    func radio(videoId: String, channelId: String? = nil) async throws -> [Object] {
+    func radio(videoId: String, identity: Identity? = nil) async throws -> [Object] {
         guard NativeQueueEntry.validVideo(videoId) else { return [] }
         var body = ["videoId": videoId, "playlistId": "RD" + videoId]
         for _ in 0..<2 {
-            let result = try await youtube(player: false, body: body, channel: channelId)
+            let result = try await youtube(player: false, body: body, identity: identity)
             guard let contents = result["contents"] as? Object,
                   let watch = contents["twoColumnWatchNextResults"] as? Object else { return [] }
             let rows = Self.radioRows(watch, seed: videoId)

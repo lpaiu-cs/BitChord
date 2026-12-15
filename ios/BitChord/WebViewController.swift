@@ -26,7 +26,8 @@ final class WebViewController: UIViewController {
     let cookieJar = CookieJar()
     let store = KeyValueStore()
     let hold = BackgroundHold()
-    lazy var audioPlayer = NativeAudioPlayer(hold: hold, resolver: NativeStreamResolver(cookieJar: cookieJar, store: store)) { [weak self] payload in
+    lazy var streamResolver = NativeStreamResolver(cookieJar: cookieJar, store: store)
+    lazy var audioPlayer = NativeAudioPlayer(hold: hold, resolver: streamResolver) { [weak self] payload in
         guard self?.reloadOnForeground == nil else { return }
         self?.emitToPage("audio.event", data: payload)
     }
@@ -106,7 +107,10 @@ final class WebViewController: UIViewController {
             self.setNeedsStatusBarAppearanceUpdate()
         }
 
-        cookieJar.onChange = { [weak self] in self?.emitToBridge("cookies.changed") }
+        cookieJar.onChange = { [weak self] in
+            self?.emitToBridge("cookies.changed")
+            Task { @MainActor in _ = await self?.streamResolver.sessionToken() }
+        }
         cookieJar.startObserving()
         network.onChange = { [weak self] in
             guard let self else { return }

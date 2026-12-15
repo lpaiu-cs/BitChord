@@ -43,6 +43,7 @@ final class NativeAudioPlayer {
         var sourceError: NativeStreamError?
         var errorMessage: String?
         var hasAccount = false
+        var identity: NativeStreamResolver.Identity?
         var channelId: String?
         var preferSigned = false
         var format = "file"
@@ -135,7 +136,7 @@ final class NativeAudioPlayer {
     }
 
     typealias Resolver = @MainActor (String, Bool) async throws -> URL
-    typealias Radio = @MainActor (String, String?) async throws -> [[String: Any]]
+    typealias Radio = @MainActor (String, NativeStreamResolver.Identity?) async throws -> [[String: Any]]
     private let radio: Radio?
     private typealias Source = (media: NativeStreamSource, signed: Bool)
 
@@ -182,7 +183,7 @@ final class NativeAudioPlayer {
         self.resolve = resolve
         self.resolver = resolver
         if let resolver {
-            self.radio = { try await resolver.radio(videoId: $0, channelId: $1) }
+            self.radio = { try await resolver.radio(videoId: $0, identity: $1) }
         } else {
             self.radio = radio
         }
@@ -190,6 +191,16 @@ final class NativeAudioPlayer {
         self.makeItem = makeItem
         self.emit = emit
         self.center = center
+        resolver?.identityDidChange = { [weak self] in
+            guard let self else { return }
+            for track in [self.active, self.spare].compactMap({ $0 }) where track.identity != nil {
+                self.discardAhead(track)
+                track.rescue?.cancel()
+                track.radio?.cancel()
+                track.radio = nil
+                self.completePendingEnd(track)
+            }
+        }
         for name in [AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
                      AVAudioSession.mediaServicesWereResetNotification, UIApplication.didEnterBackgroundNotification,
                      UIApplication.significantTimeChangeNotification] {
@@ -353,6 +364,9 @@ final class NativeAudioPlayer {
             track.channelId = params["channelId"] as? String
             track.hasAccount = params["hasAccount"] as? Bool == true
             track.historyProfile = params["historyProfile"] as? String
+            // History can be disabled or still loading during an auth refresh.
+            // The account binding comes from the isolated bridge, never a slot alone.
+            track.identity = resolver?.identity(channel: track.channelId, profile: params["playbackProfile"] as? String)
             track.client = params["client"] as? String ?? ""
             track.signed = params["signed"] as? Bool ?? false
             track.preferSigned = track.signed
@@ -925,7 +939,7 @@ extension NativeAudioPlayer {
     /// Capture the account choice when starting a request. An explicit refusal
     /// never causes a second lookup under a different identity.
     private func request(_ videoId: String, for track: Track, delay: Double = 0) -> Task<Source, Error> {
-        let channel = track.channelId
+        let identity = track.identity
         let signed = track.preferSigned || (videoId == track.videoId && track.signed)
         let hasAccount = track.hasAccount
         return Task { [resolve, resolver] in
@@ -937,10 +951,10 @@ extension NativeAudioPlayer {
             }
             guard let resolver else { throw NativeStreamError.unavailable }
             do {
-                let media = try await resolver.resolveSource(videoId: videoId, signed: signed, channelId: channel)
+                let media = try await resolver.resolveSource(videoId: videoId, signed: signed, identity: identity)
                 return (media, signed)
-            } catch NativeStreamError.ageRestricted where !signed && hasAccount && channel != nil {
-                let media = try await resolver.resolveSource(videoId: videoId, signed: true, channelId: channel)
+            } catch NativeStreamError.ageRestricted where !signed && hasAccount && identity != nil {
+                let media = try await resolver.resolveSource(videoId: videoId, signed: true, identity: identity)
                 return (media, true)
             }
         }
@@ -983,7 +997,7 @@ extension NativeAudioPlayer {
                       track.wantsPlay, track.state == "waiting", !track.seeking, track.pendingEndRoute == nil,
                       track.player.timeControlStatus == .waitingToPlayAtSpecifiedRate, track.refusalStatus == nil,
                       track.bufferedAhead < 0.5, abs(track.player.currentTime().seconds - position) < 0.25,
-                      !resolved.signed || self.resolver?.permitsChannel(track.channelId) != false else { return }
+                      !resolved.signed || self.resolver?.isCurrent(track.identity) != false else { return }
                 if let status = item.refusalStatus {
                     track.sourceError = .refused(status)
                     return
@@ -1061,6 +1075,7 @@ extension NativeAudioPlayer {
         Task { [weak self, weak track] in
             guard let source = try? await prepared.task.value,
                   let self, let track, track.ahead === prepared, track === self.active,
+                  !source.signed || self.resolver?.isCurrent(track.identity) != false,
                   let current = track.item, let url = Self.mediaURL(source.media.url.absoluteString) else { return }
             let item = self.makeItem(url)
             if track.player.canInsert(item, after: current) {
@@ -1091,8 +1106,14 @@ extension NativeAudioPlayer {
             } onCancel: {
                 pending.cancel()
             }
-            guard !Task.isCancelled, let self, let track,
-                  track === self.active || track === self.spare else { return }
+            guard !Task.isCancelled, let self, let track else { return }
+            // A prepared URL can be minutes old. Re-check the live jar
+            // even when WebKit never reported that the user switched.
+            var permitted = true
+            if case .success(let source) = result, source.signed, let resolver = self.resolver {
+                permitted = await resolver.validate(track.identity)
+            }
+            guard !Task.isCancelled, track === self.active || track === self.spare else { return }
             track.lookup = nil
             self.expireSleepTimer()
             switch result {
@@ -1100,7 +1121,7 @@ extension NativeAudioPlayer {
                 track.sourceError = error as? NativeStreamError ?? .transient
                 self.fail(track)
             case .success(let source):
-                if source.signed && self.resolver?.permitsChannel(track.channelId) == false {
+                if !permitted {
                     track.player.removeAllItems()
                     track.sourceError = .verification
                     return self.fail(track)
@@ -1189,9 +1210,10 @@ extension NativeAudioPlayer {
               track.radioSeed != track.entryId, track.radio == nil else { return }
         let videoId = track.videoId
         track.radioSeed = track.entryId
-        let channel = track.hasAccount ? track.channelId : nil
+        let identity = track.identity
+        guard !track.hasAccount || resolver == nil || resolver?.isCurrent(identity) == true else { return }
         track.radio = Task { [weak self, weak track] in
-            let rows = (try? await radio(videoId, channel)) ?? []
+            let rows = (try? await radio(videoId, identity)) ?? []
             guard !Task.isCancelled, let self, let track, track === self.active else { return }
             track.radio = nil
             defer { self.completePendingEnd(track) }

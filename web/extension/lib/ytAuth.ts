@@ -217,9 +217,6 @@ function parseChannels(root: unknown, authUser: string): StoredChannel[] {
   return channels;
 }
 
-/** What went wrong reading the accounts, in words the popup can show; null when it worked. */
-let problem: string | null = null;
-
 /** Why a response has no account in it, read from what Google says about the session. */
 function describeEmpty(endpoint: string, body: unknown): string {
   // responseContext.serviceTrackingParams carries GFEEDBACK's `logged_in`
@@ -283,8 +280,8 @@ async function webSessionIndex(): Promise<string | null> {
   }
 }
 
-async function readAccounts(): Promise<{ list: StoredAccount[]; webIndex: string | null }> {
-  problem = null;
+async function readAccounts(session: string | null): Promise<Accounts> {
+  let problem: string | null = null;
   const [results, webIndex] = await Promise.all([
     Promise.all(Array.from({ length: MAX_LOGINS }, (_, i) => readLogin(String(i)))),
     webSessionIndex(),
@@ -302,34 +299,76 @@ async function readAccounts(): Promise<{ list: StoredAccount[]; webIndex: string
     problem = results[Number(webIndex ?? 0)]?.why ?? results[0]?.why ?? 'no signed-in Google account found';
     console.warn(`BitChord: no YouTube account found: ${problem}`);
   }
-  return { list, webIndex };
+  return { list, webIndex, problem, session };
 }
 
 // ---- State --------------------------------------------------------------------
+
+/** Only installed in the iOS app's isolated world. Never pass the nonce to the page. */
+interface PlaybackSession {
+  session(): Promise<string | null>;
+  confirm(binding: { session: string; channelId: string | null; profileId: string | null }): Promise<boolean>;
+}
+
+let playback: PlaybackSession | undefined;
+
+export function setPlaybackSession(hooks: PlaybackSession | undefined): void {
+  playback = hooks;
+  invalidateAccounts();
+}
 
 interface Accounts {
   list: StoredAccount[];
   /** The login YouTube Music's own page uses, the default choice. */
   webIndex: string | null;
+  problem: string | null;
+  /** Opaque native session that owned the account enumeration, including on cache hits. */
+  session: string | null;
 }
 
 let cache: (Accounts & { at: number }) | null = null;
-let reading: Promise<Accounts> | null = null;
+let reading: { session: string | null; promise: Promise<Accounts> } | null = null;
+let generation = 0;
 
-async function accounts(refresh: boolean): Promise<Accounts> {
-  if (!refresh && cache && Date.now() - cache.at < ACCOUNTS_TTL_MS) return cache;
-  reading ??= readAccounts()
-    .then((read) => {
-      cache = { ...read, at: Date.now() };
-      return read;
-    })
-    .finally(() => (reading = null));
-  return reading;
+class SessionChanged extends SignedOutError {
+  constructor() {
+    super('The YouTube session changed while reading accounts.');
+  }
 }
 
-/** Forgets the account list, after a sign-in or sign-out in the browser. */
+async function accounts(refresh: boolean): Promise<Accounts> {
+  const started = generation;
+  const session = playback ? await playback.session() : null;
+  if (started !== generation) throw new SessionChanged();
+  if (playback && !session) {
+    invalidateAccounts();
+    throw new SessionChanged();
+  }
+  if ((cache && cache.session !== session) || (reading && reading.session !== session)) invalidateAccounts();
+  if (!refresh && cache && Date.now() - cache.at < ACCOUNTS_TTL_MS) return cache;
+  if (reading) return reading.promise;
+
+  const current = generation;
+  const promise = readAccounts(session)
+    .then(async (read) => {
+      // Cookie notifications are debounced and may not arrive until the app wakes.
+      const live = playback ? await playback.session() : null;
+      if (current !== generation || session !== live) throw new SessionChanged();
+      cache = { ...read, at: Date.now() };
+      return cache;
+    })
+    .finally(() => {
+      if (current === generation) reading = null;
+    });
+  reading = { session, promise };
+  return promise;
+}
+
+/** Forget pending reads too. Their completions must not restore a signed-out account. */
 export function invalidateAccounts(): void {
+  generation++;
   cache = null;
+  reading = null;
 }
 
 export function isSessionCookie(cookie: { name: string; domain: string }): boolean {
@@ -363,6 +402,16 @@ async function profileId(channel: StoredChannel): Promise<string | null> {
 }
 
 export async function authState(refresh = false): Promise<YtAuthState> {
+  try {
+    return await readAuthState(refresh);
+  } catch (error) {
+    if (!(error instanceof SessionChanged)) throw error;
+    // Re-check sign-in and preferences once, without reusing a stale result.
+    return readAuthState(false);
+  }
+}
+
+async function readAuthState(refresh: boolean): Promise<YtAuthState> {
   const prefs = await loadPrefs();
   const browserSignedIn = (await signingSecret()) !== null;
   if (!browserSignedIn || !prefs.connected) {
@@ -371,13 +420,30 @@ export async function authState(refresh = false): Promise<YtAuthState> {
   const read = await accounts(refresh);
   const { list } = read;
   const active = chooseChannel(read, prefs.selectedChannelId);
+  const profile = active && (await profileId(active));
+  if (playback) {
+    if (read !== cache || !read.session) throw new SessionChanged();
+    // A brand channel from a previous login can be missing. Keep the
+    // switcher available without granting its slot to another account.
+    const selected = !prefs.selectedChannelId || active?.id === prefs.selectedChannelId;
+    const confirmed = await playback.confirm({
+      session: read.session,
+      channelId: selected && profile && active ? active.id : null,
+      profileId: selected ? profile : null,
+    });
+    if (read !== cache) throw new SessionChanged();
+    if (!confirmed) {
+      invalidateAccounts();
+      throw new SessionChanged();
+    }
+  }
   return {
     browserSignedIn,
     connected: true,
     signedIn: active !== null,
-    problem: active ? null : problem,
+    problem: active ? null : read.problem,
     accounts: list.map((a) => ({ ...a, channels: a.channels.map(publicChannel) })),
-    active: active && { ...publicChannel(active), authUser: active.authUser, profileId: await profileId(active) },
+    active: active && { ...publicChannel(active), authUser: active.authUser, profileId: profile },
   };
 }
 

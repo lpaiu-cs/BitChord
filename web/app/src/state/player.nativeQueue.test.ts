@@ -4,11 +4,13 @@ import type { Track } from '@/data/music/types';
 import type { NativeAudio } from '@/playback/youtube/nativeAudio';
 import type { NativeEntry } from '@/playback/youtube/nativeQueue';
 
-const { guest, account, radio } = vi.hoisted(() => ({ guest: vi.fn(), account: vi.fn(), radio: vi.fn() }));
+const { guest, account, radio, audioVersion } = vi.hoisted(() => ({
+  guest: vi.fn(), account: vi.fn(), radio: vi.fn(), audioVersion: vi.fn(),
+}));
 vi.mock('@/config', () => ({ config: { ios: true, standalone: true } }));
 vi.mock('@/extension/useExtension', () => ({ extensionQueryKey: ['extension', 'detect'] }));
-vi.mock('@/extension/useYtAuth', () => ({ confirmedYtIdentity: () => 'profile', ytAuthSnapshot: () => ({ signedIn: true, active: { id: 'channel' } }) }));
-vi.mock('@/data/music/api', () => ({ fetchRadio: radio }));
+vi.mock('@/extension/useYtAuth', () => ({ confirmedYtIdentity: () => 'profile', ytAuthSnapshot: () => ({ signedIn: true, active: { id: 'channel', profileId: 'account' } }) }));
+vi.mock('@/data/music/api', () => ({ fetchRadio: radio, fetchAudioVersion: audioVersion }));
 vi.mock('@/playback/youtube/videoDeck', () => ({ followVideo() {} }));
 vi.mock('@/playback/youtube/innertube', () => ({ getInnertube: guest, getSignedInnertube: account }));
 vi.mock('@/playback/youtube/botguard', () => ({ botguard: {} }));
@@ -85,7 +87,7 @@ it('loads by ID and sends the ordered queue before readiness, including subseque
   await start(first, second);
   expect(commands.map((c) => c.action)).toEqual(['load', 'queue']);
   expect(commands[0]).toMatchObject({
-    videoId: first, sequence: 0, routeRevision: 7, signed: false, hasAccount: true, channelId: 'channel', historyProfile: 'profile',
+    videoId: first, sequence: 0, routeRevision: 7, signed: false, hasAccount: true, channelId: 'channel', playbackProfile: 'account', historyProfile: 'profile',
     title: song(first).title, artist: '아이유', autoplay: true, entryId: rows()[0]!.entryId,
   });
   expect(commands[0]).not.toHaveProperty('url');
@@ -277,4 +279,97 @@ it('does not invoke compatibility decoding for verification or HTTP denial on a 
     expect(player().error).toContain(sequence === 1 ? 'Verification required' : 'HTTP 403');
     expect(calls('load')).toHaveLength(1);
   }
+});
+
+async function pendingMusicOnly() {
+  let finish!: (track: Track) => void;
+  audioVersion.mockImplementation(async (videoId: string) => {
+    if (videoId === second) return new Promise<Track>((resolve) => { finish = resolve; });
+    return null;
+  });
+  state.usePlayer.setState({ preferMusicOnly: true });
+  await play(first, second);
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  expect(calls('queue').at(-1)).toMatchObject({ musicOnly: true });
+  return async () => {
+    finish(song(third));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+}
+
+it('waits for the catalogue cut on a Music Only Next tap and loads it once', async () => {
+  const finish = await pendingMusicOnly();
+  const target = rows()[1]!;
+  player().next();
+  expect(calls('next')).toHaveLength(0);
+  expect(calls('load')).toHaveLength(1);
+  await finish();
+  await vi.waitFor(() => expect(calls('load').at(-1)).toMatchObject({ videoId: third, entryId: target.entryId }));
+  expect(calls('load')).toHaveLength(2);
+  expect(audioVersion.mock.calls.filter(([id]) => id === second)).toHaveLength(1);
+  notify('ready', { videoId: third });
+  notify('playing', { videoId: third });
+  expect(rows()[1]).toMatchObject({ entryId: target.entryId, videoId: third });
+  expect(player().nowPlaying?.videoId).toBe(third);
+});
+
+it.each(['next', 'ended'])('keeps a native %s selection and future edits aligned when a Music Only lookup finishes late', async (reason) => {
+  const finish = await pendingMusicOnly();
+  const target = { ...rows()[1]!, sequence: 1, reason };
+  notify('transition', target);
+  notify('playing', target);
+  await finish();
+  expect(player().nowPlaying?.videoId).toBe(second);
+  expect(player().queue[player().index]?.track.videoId).toBe(second);
+  player().playNext([song(first)]);
+  expect(calls('queue').at(-1)).toMatchObject({ sequence: 1, entryId: target.entryId });
+  expect(rows().map((item) => item.videoId)).toEqual([first, second, first]);
+  expect(calls('load')).toHaveLength(1);
+});
+
+it('prepares an inserted Music Only duplicate and keeps native skipping once both cuts are ready', async () => {
+  const finish = await pendingMusicOnly();
+  player().playNext([song(second)]);
+  await finish();
+  await vi.waitFor(() => expect(rows().map((row) => row.videoId)).toEqual([first, third, third]));
+  expect(rows()[1]!.entryId).not.toBe(rows()[2]!.entryId);
+  expect(audioVersion.mock.calls.filter(([id]) => id === second)).toHaveLength(1);
+  player().next();
+  expect(calls('next')).toHaveLength(1);
+  expect(calls('load')).toHaveLength(1);
+});
+
+it('follows the Music Only occurrence when a preceding row is removed during Next', async () => {
+  const finish = await pendingMusicOnly();
+  const target = rows()[1]!;
+  player().next();
+  player().removeAt(0);
+  await finish();
+  await vi.waitFor(() => expect(calls('load').at(-1)).toMatchObject({ videoId: third, entryId: target.entryId }));
+  expect(rows().map((row) => row.videoId)).toEqual([third]);
+  expect(player().index).toBe(0);
+});
+
+it('keeps the original occurrence when a native transition crosses a completed Music Only edit', async () => {
+  const finish = await pendingMusicOnly();
+  const before = { ...rows()[1]!, sequence: 1, reason: 'ended' };
+  await finish();
+  expect(rows()[1]!.videoId).toBe(third);
+  notify('transition', before);
+  notify('playing', before);
+  expect(player().queue[1]).toMatchObject({ source: { type: 'album' }, track: { videoId: second } });
+  expect(player().nowPlaying?.videoId).toBe(second);
+  expect(rows()[1]!.videoId).toBe(second);
+});
+
+it('uses Music Only for a previous item that was never prepared', async () => {
+  state.usePlayer.setState({ preferMusicOnly: true });
+  audioVersion.mockImplementation(async (videoId: string) => videoId === second ? song(third) : null);
+  player().playTracks([song(second), song(first)], 1, { type: 'album', title: 'Album' });
+  await vi.waitFor(() => expect(calls('load')).toHaveLength(1));
+  notify('playing');
+  await vi.waitFor(() => expect(player().status).toBe('playing'));
+  player().previous();
+  await vi.waitFor(() => expect(calls('load').at(-1)).toMatchObject({ videoId: third }));
+  expect(rows().map((row) => row.videoId)).toEqual([third, first]);
 });
