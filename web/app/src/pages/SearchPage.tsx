@@ -20,7 +20,7 @@ import { TrackMenu } from '@/components/music/TrackMenu';
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import type { Paged } from '@/data/music/api';
 import { clearDeviceHistory, recordSearch, useDeviceHistory } from '@/data/music/deviceHistory';
-import { useCategories, useHome, useSearch, useYouTubeReady } from '@/data/music/queries';
+import { hasCatalogResults, searchQuery, useCategories, useHome, useSearch, useYouTubeReady } from '@/data/music/queries';
 import { searchYouTubePlaylists, searchYouTubeVideos, uniqueById } from '@/data/music/youtube';
 import type { MusicItem, SearchResults, Shelf } from '@/data/music/types';
 import { isMusicItemCurrent, isTrackRowCurrent } from '@/components/music/nowPlayingMatch';
@@ -144,6 +144,7 @@ function ResultsSkeleton() {
 
 function Results({ query }: { query: string }) {
   const search = useSearch(query);
+  if (config.ios && search.isFetching && !hasCatalogResults(search.data)) return <ResultsSkeleton />;
   if (search.isError) return <LoadError error={search.error} onRetry={() => void search.refetch()} />;
   if (!search.data) return <ResultsSkeleton />;
   const results = config.ios
@@ -151,7 +152,8 @@ function Results({ query }: { query: string }) {
     : search.data;
   const shelves = shelvesFor(results);
   if (!results.top.length && !shelves.length) {
-    return <EmptyState title="No Results" detail={`Try a new search for something other than “${query}”.`} />;
+    return <EmptyState title="No Results" detail={`Try a new search for something other than “${query}”.`}
+      onRetry={config.ios ? () => void search.refetch() : undefined} />;
   }
   return (
     <>
@@ -256,7 +258,9 @@ const recoverSearch = ({ state }: ResultQuery) =>
   !hasResults(state.data) && state.error instanceof SearchConnectionError;
 const youtubeKey = (filter: 'video' | 'playlist', query: string) => ['music', 'youtube-search', filter, query];
 
-function YouTubeResults({ query, filter }: { query: string; filter: 'video' | 'playlist' }) {
+function YouTubeResults({ query, filter, onRetry }: {
+  query: string; filter: 'video' | 'playlist'; onRetry: () => void;
+}) {
   const search = useInfiniteQuery({
     queryKey: youtubeKey(filter, query),
     // These public searches use URLSession even if the page missed the
@@ -268,21 +272,27 @@ function YouTubeResults({ query, filter }: { query: string; filter: 'video' | 'p
     initialPageParam: null as ResultPage['next'],
     queryFn: async ({ pageParam }): Promise<ResultPage> => {
       if (pageParam) return pageParam();
-      return filter === 'video' ? searchYouTubeVideos(query) : searchYouTubePlaylists(query);
+      const first = await (filter === 'video' ? searchYouTubeVideos(query) : searchYouTubePlaylists(query));
+      // A page of live or unsupported items can map to zero rows. Look ahead
+      // once, then leave any further requests to Show more.
+      return !first.data.length && first.next ? first.next() : first;
     },
     getNextPageParam: (last) => last.next,
     staleTime: ({ state }: ResultQuery) => hasResults(state.data) ? 10 * 60_000 : 0,
   });
   const items = uniqueById(search.data?.pages.flatMap((page) => page.data) ?? []);
-  if (!items.length && !search.isFetchNextPageError) {
+  if (!items.length) {
     if (search.isFetching) return <ShelfSkeleton kind={filter === 'video' ? 'tracks' : 'square'} />;
-    if (search.isError) return <LoadError error={search.error} onRetry={() => void search.refetch()} />;
+    if (search.isError) return <LoadError error={search.error}
+      onRetry={search.isFetchNextPageError ? () => void search.fetchNextPage() : onRetry} />;
+    if (!search.hasNextPage) return <EmptyState title="No results" detail={`Try another search for “${query}”.`} onRetry={onRetry} />;
   }
   return (
     <section className="mt-3" aria-label={filters[filter]}>
       {!items.length ? (
-        <EmptyState title="No results" detail={`Try another search for “${query}”.`}
-          onRetry={search.hasNextPage || search.isFetchNextPageError ? undefined : () => void search.refetch()} />
+        <p role="status" className="mx-(--body-gutter) mt-6 text-center type-body text-secondary [overflow-wrap:anywhere]">
+          No {filters[filter].toLowerCase()} on this page. Check the next page for “{query}”.
+        </p>
       ) : filter === 'video' ? (
           // One tap plays that upload, followed by its radio, not every version of the song.
           <TrackList tracks={items.filter((item) => 'videoId' in item)} variant="playlist" />
@@ -291,7 +301,14 @@ function YouTubeResults({ query, filter }: { query: string; filter: 'video' | 'p
             {items.filter((item) => 'id' in item).map((item) => <li key={item.id}><SquareLockup item={item} /></li>)}
           </ul>
         )}
-      {search.isFetchNextPageError ? <LoadMoreError onRetry={() => void search.fetchNextPage()} /> : search.hasNextPage && (
+      {search.isFetchNextPageError ? (
+        <>
+          <p role="alert" className="mx-(--body-gutter) mt-6 text-center type-body text-secondary [overflow-wrap:anywhere]">
+            {search.error instanceof Error ? search.error.message : String(search.error)}
+          </p>
+          <LoadMoreError onRetry={() => void search.fetchNextPage()} />
+        </>
+      ) : search.hasNextPage && (
         <button className="min-h-11 w-full text-key" disabled={search.isFetchingNextPage} onClick={() => void search.fetchNextPage()}>
           {search.isFetchingNextPage ? 'Loading…' : 'Show more'}
         </button>
@@ -330,16 +347,19 @@ export default function SearchPage() {
   const scope = config.desktop && params.get('in') === 'addons' ? 'addons' : 'music';
   const setSearch = (q: string, nextScope = scope) =>
     setParams({ ...(q ? { q } : {}), ...(nextScope === 'addons' ? { in: 'addons' } : {}) });
+  const retryEmpty = () => {
+    const queryKey = filter === 'catalog' ? searchQuery(query).queryKey : youtubeKey(filter, query);
+    const visible = filter === 'catalog'
+      ? hasCatalogResults(client.getQueryData<SearchResults>(queryKey))
+      : hasResults(client.getQueryData<InfiniteData<ResultPage>>(queryKey));
+    // Refetching an infinite query would replay every previous Show more request.
+    if (!visible) void client.resetQueries({ queryKey, exact: true, type: 'active', fetchStatus: 'idle' });
+  };
   const submit = (q: string) => {
     if (config.ios) {
       recordSearch(q);
       // Replacing the same URL doesn't rerun a failed or cached empty search.
-      if (q && q === query && filter !== 'catalog') {
-        const queryKey = youtubeKey(filter, q);
-        if (!hasResults(client.getQueryData<InfiniteData<ResultPage>>(queryKey))) {
-          void client.refetchQueries({ queryKey, exact: true, type: 'active' }, { cancelRefetch: false });
-        }
-      }
+      if (q && q === query) retryEmpty();
       setParams(q ? { q, type: filter } : {}, { replace: q === query });
     } else setSearch(q);
   };
@@ -366,7 +386,7 @@ export default function SearchPage() {
       )}
       {config.desktop && <ScopePicker scope={scope} onChange={(next) => setSearch(query, next)} />}
       {config.ios && !query ? <YouTubeLanding onSearch={submit} /> : config.ios && filter !== 'catalog' ? (
-        <YouTubeResults query={query} filter={filter} />
+        <YouTubeResults query={query} filter={filter} onRetry={retryEmpty} />
       ) : scope === 'addons' ? (
         query ? (
           <AddonResults query={query} />

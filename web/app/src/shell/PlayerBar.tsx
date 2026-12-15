@@ -15,7 +15,7 @@ import { PillLoader } from '@/components/PillLoader';
 import { TrackMenu } from '@/components/music/TrackMenu';
 import { highestArtwork } from '@/lib/artwork';
 import { meshPalette } from '@/lib/meshPalette';
-import { usePlayer } from '@/state/player';
+import { hasNextTrack, usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { preloadFullScreenPlayer } from './fullScreenLoader';
 import { Lcd } from './Lcd';
@@ -47,7 +47,7 @@ export function PlayerBar() {
   });
   const playing = usePlayer((s) => s.status === 'playing');
   const loading = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
-  const hasNext = usePlayer((s) => s.index + 1 < s.queue.length || s.repeat !== 'off' || (s.autoplay && s.index >= 0));
+  const hasNext = usePlayer(hasNextTrack);
   const shuffle = usePlayer((s) => s.shuffle);
   const repeat = usePlayer((s) => s.repeat);
   const prevPulse = usePlayer((s) => s.prevPulse);

@@ -31,6 +31,7 @@ interface TrackListProps {
   onNearEnd?: () => void;
   /** Where the list comes from: playing a row queues the list from there. Without it, a row plays alone. */
   source?: ListContext['source'];
+  more?: ListContext['more'];
 }
 
 /* Track lists (report §3 album rows, §14 playlist rows). */
@@ -109,6 +110,9 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
   const playing = usePlayer((s) => current && (s.status === 'playing' || s.status === 'buffering'));
   const togglePlay = usePlayer((s) => s.togglePlay);
   const unavailable = track.unavailable;
+  // Keep the stacked byline in the same tap target as the title. The row
+  // menu opens the first artist, so keep links when there are other credits.
+  const artistInMenu = config.ios && !unavailable && track.artists.length === 1 && !track.videoId.startsWith('src:');
   const onPlay = () => (unavailable ? undefined : current ? togglePlay() : onPlayRow());
 
   return (
@@ -173,7 +177,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
           {(variant === 'album' || variant === 'playlist') && track.artists.length > 0 && (
             // A playlist's Artist column goes below 768px; its artists move under the title there.
             <div className={`truncate type-callout${variant === 'playlist' ? ' md:hidden' : ''}`}>
-              <Artists artists={track.artists} />
+              {artistInMenu ? track.artists[0]!.name : <Artists artists={track.artists} />}
             </div>
           )}
         </div>
@@ -233,12 +237,12 @@ function Header() {
  * hover fill, the number (or artwork) turning into a play button. Long lists
  * are virtualized against the page's scroll container (prompt §3).
  */
-export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source }: TrackListProps) {
+export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, more }: TrackListProps) {
   const playRow = (i: number) => {
     // Rows from another catalogue that found no YouTube Music song stay out of the queue.
     if (source) {
       const playable = tracks.filter((t) => !t.unavailable);
-      return playList(playable, Math.max(0, playable.indexOf(tracks[i]!)), { source, fallbackArtwork, fallbackArtists });
+      return playList(playable, Math.max(0, playable.indexOf(tracks[i]!)), { source, fallbackArtwork, fallbackArtists, more });
     }
     const track = tracks[i]!;
     playTrack(track.artists.length || !fallbackArtists ? track : { ...track, artists: fallbackArtists }, fallbackArtwork);

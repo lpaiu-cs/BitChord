@@ -28,13 +28,13 @@ function Row({
 }: {
   entry: QueueEntry;
   at: number;
-  onDragStart: (at: number) => void;
-  onDropAt: (at: number) => void;
+  onDragStart: (entryId: string | null) => void;
+  onDropAt: (entryId: string) => void;
   dragging: boolean;
   position: number;
   total: number;
 }) {
-  const { jumpTo, removeAt, playNext, moveToNext } = usePlayer.getState();
+  const { jumpTo, removeAt, playNext, moveToNext, move } = usePlayer.getState();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [over, setOver] = useState(false);
   const close = useCallback(() => setAnchor(null), []);
@@ -50,7 +50,12 @@ function Row({
       draggable
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = 'move';
-        onDragStart(at);
+        e.dataTransfer.setData('text/plain', track.title);
+        onDragStart(entry.entryId);
+      }}
+      onDragEnd={() => {
+        setOver(false);
+        onDragStart(null);
       }}
       onDragOver={(e) => {
         e.preventDefault();
@@ -60,7 +65,7 @@ function Row({
       onDrop={(e) => {
         e.preventDefault();
         setOver(false);
-        onDropAt(at);
+        onDropAt(entry.entryId);
       }}
       onDoubleClick={(e) => {
         if (!(e.target as Element).closest('button')) jumpTo(at);
@@ -113,6 +118,12 @@ function Row({
           >
             Play Next
           </MenuItem>
+          {config.ios && position > 1 && (
+            <MenuItem onSelect={() => (close(), move(entry.entryId, { offset: -1 }))}>Move Up</MenuItem>
+          )}
+          {config.ios && position < total && (
+            <MenuItem onSelect={() => (close(), move(entry.entryId, { offset: 1 }))}>Move Down</MenuItem>
+          )}
           <MenuSeparator />
           <MenuItem destructive onSelect={() => (close(), removeAt(at))}>
             Remove from Up Next
@@ -185,6 +196,7 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
   const localAutoplay = usePlayer((s) => s.autoplay);
   // In a party AutoPlay is the party's setting (Autoplay.autoplayEnabledFor).
   const inParty = useParty((s) => !!s.code);
+  const playlistPage = usePlayer((s) => inParty ? null : s.playlistPage);
   const partyAutoplay = useParty((s) => s.playback.autoplayEnabled);
   const autoplay = inParty ? partyAutoplay : localAutoplay;
   const repeat = usePlayer((s) => s.repeat);
@@ -193,7 +205,7 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
   const { clearUpNext, setAutoplay, setCrossfade, move } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [dragFrom, setDragFrom] = useState<string | null>(null);
   const close = useCallback(() => setAnchor(null), []);
 
   const upcoming = useMemo(() => queue.slice(index + 1).map((entry, i) => ({ entry, at: index + 1 + i })), [queue, index]);
@@ -211,10 +223,10 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
       at={at}
       position={at - index}
       total={upcoming.length}
-      dragging={dragFrom === at}
+      dragging={dragFrom === entry.entryId}
       onDragStart={setDragFrom}
       onDropAt={(to) => {
-        if (dragFrom !== null) move(dragFrom, to);
+        if (dragFrom !== null) move(dragFrom, { before: to });
         setDragFrom(null);
       }}
     />
@@ -263,7 +275,19 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
         {automixWarning.dialog}
       </div>
 
-      {upcoming.length === 0 ? (
+      {playlistPage && (
+        <div className="flex shrink-0 items-center gap-2 px-5 pb-2 type-callout text-secondary">
+          <p role="status" className="min-w-0 flex-1">
+            {playlistPage.status === 'loading' ? 'Loading more playlist songs…' : 'Couldn’t load more playlist songs.'}
+          </p>
+          {playlistPage.status === 'error' && (
+            <button className="min-h-11 min-w-11 type-callout-emphasized text-key" aria-label="Retry loading playlist songs" onClick={playlistPage.retry}>
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+      {upcoming.length === 0 && !playlistPage ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 pb-20 text-center type-callout text-secondary">
           <p className="type-callout-emphasized">Nothing in Up Next</p>
           <p>

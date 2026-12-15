@@ -174,3 +174,26 @@ it('drops recommendations if repeat was enabled before the response arrived', as
   await respond();
   expect(remaining()).toEqual([]);
 });
+
+it('drops on the line before a song in both directions, even after a manual insertion', () => {
+  player().playTracks(['A', 'B', 'C', 'D'].map(song), 0, album);
+  const [, b, c, d] = player().queue;
+  player().playNext([song('B')]);
+  player().move(b!.entryId, { before: d!.entryId });
+  expect(remaining()).toEqual(['B', 'C', 'B', 'D']);
+  expect(player().queue[3]).toBe(b);
+  player().move(d!.entryId, { before: c!.entryId });
+  expect(remaining()).toEqual(['B', 'D', 'C', 'B']);
+});
+
+it('moves by one via the menu without crossing the current song or dropping on a removed target', () => {
+  const [current, a, b] = player().queue;
+  player().move(a!.entryId, { offset: -1 });
+  player().move(current!.entryId, { offset: 1 });
+  player().move(b!.entryId, { before: 'gone' });
+  expect(remaining()).toEqual(['album1', 'album2']);
+  player().move(a!.entryId, { offset: 1 });
+  expect(remaining()).toEqual(['album2', 'album1']);
+  player().move(a!.entryId, { offset: -1 });
+  expect(remaining()).toEqual(['album1', 'album2']);
+});

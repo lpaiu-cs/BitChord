@@ -31,6 +31,8 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
   // held off; when the menu closes, its pick is done, so the dropdown
   // closes with it.
   const menuOpen = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
   const onMenuOpenChange = useCallback((isOpen: boolean) => {
     const wasOpen = menuOpen.current;
     menuOpen.current = isOpen;
@@ -108,8 +110,16 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
             setOpen(true);
             setActive(-1);
           }}
-          onFocus={() => setOpen(true)}
-          onBlur={() => setTimeout(() => { if (!menuOpen.current) setOpen(false); }, 120)}
+          onFocus={() => {
+            clearTimeout(closeTimer.current);
+            setOpen(true);
+          }}
+          onBlur={() => {
+            clearTimeout(closeTimer.current);
+            closeTimer.current = setTimeout(() => {
+              if (!menuOpen.current) setOpen(false);
+            }, 120);
+          }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
             if (e.key === 'ArrowDown') {

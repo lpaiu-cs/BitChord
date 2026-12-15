@@ -1,3 +1,4 @@
+import type { Paged } from '@/data/music/api';
 import type { ArtistRef, MusicItem, Track } from '@/data/music/types';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { usePlayer } from '@/state/player';
@@ -26,6 +27,8 @@ export function playTrack(item: Track | MusicItem, fallbackArtwork?: string | nu
 
 export interface ListContext {
   source: QueueSource;
+  /** Continuation after the last page already in the list. */
+  more?: Paged<Track[]>['next'];
   /** Album artwork, for tracks that have none of their own. */
   fallbackArtwork?: string | null | undefined;
   /** The album's artists, for tracks credited to nobody. */
@@ -39,9 +42,17 @@ function prepared(tracks: Track[], { fallbackArtwork, fallbackArtists }: ListCon
   });
 }
 
+function preparedPage(next: ListContext['more'], context: ListContext): Paged<Track[]>['next'] {
+  if (!next) return null;
+  return async () => {
+    const page = await next();
+    return { data: prepared(page.data.filter((t) => !t.unavailable), context), next: preparedPage(page.next, context) };
+  };
+}
+
 /** An album, playlist or list of songs, from [startIndex]: the list becomes the queue's context. */
-export function playList(tracks: Track[], startIndex: number, context: ListContext) {
-  usePlayer.getState().playTracks(prepared(tracks, context), startIndex, context.source);
+export function playList(tracks: Track[], startIndex: number, { more, ...context }: ListContext) {
+  usePlayer.getState().playTracks(prepared(tracks, context), startIndex, context.source, preparedPage(more, context));
 }
 
 /** The header's Shuffle: shuffle on, and the list from a random track. */
@@ -49,5 +60,5 @@ export function shuffleList(tracks: Track[], context: ListContext) {
   if (!tracks.length) return;
   const player = usePlayer.getState();
   if (!player.shuffle) player.toggleShuffle();
-  player.playTracks(prepared(tracks, context), Math.floor(Math.random() * tracks.length), context.source);
+  playList(tracks, Math.floor(Math.random() * tracks.length), context);
 }

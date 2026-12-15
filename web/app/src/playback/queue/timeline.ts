@@ -73,6 +73,20 @@ export function buildContextQueue(
   };
 }
 
+/** Append a playlist page ahead of recommendations without rebuilding the
+ * queue. In shuffle mode mix new songs into the unplayed context while
+ * preserving the relative order of songs the listener already arranged. */
+export function appendPlaylistTracks(
+  queue: readonly QueueEntry[], index: number, entries: QueueEntry[], shuffle: boolean,
+): QueueEntry[] {
+  const end = autoplaySectionStart(queue.map((entry) => entry.tier), index);
+  if (!shuffle) return [...queue.slice(0, end), ...entries, ...queue.slice(end)];
+  const start = userQueueInsertionIndex(queue, index, false);
+  const slots = shuffled([...queue.slice(start, end).map(() => null), ...entries]);
+  let existing = start;
+  return [...queue.slice(0, start), ...slots.map((entry) => entry ?? queue[existing++]!), ...queue.slice(end)];
+}
+
 /** A one-off song (Search, Home, Explore): [the song] + [the user's upcoming queue, kept]. */
 export function buildOneOffQueue(
   current: readonly QueueEntry[],

@@ -21,7 +21,7 @@ import { MotionArtwork } from '@/components/music/MotionArtwork';
 import { VideoSurface } from '@/components/music/VideoSurface';
 import { useTrackMotion } from '@/data/apple/motionArt';
 import { highestArtwork, sizedArtwork } from '@/lib/artwork';
-import { usePlayer } from '@/state/player';
+import { hasNextTrack, usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { config } from '@/config';
 import { commitsSwipe, EDGE } from './EdgeNavigation';
@@ -154,7 +154,7 @@ function Transport() {
   const playing = usePlayer((s) => s.status === 'playing');
   const loading = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
   const failed = usePlayer((s) => s.status === 'error');
-  const hasNext = usePlayer((s) => s.index + 1 < s.queue.length || s.repeat !== 'off' || (s.autoplay && s.index >= 0));
+  const hasNext = usePlayer(hasNextTrack);
   const shuffle = usePlayer((s) => s.shuffle);
   const repeat = usePlayer((s) => s.repeat);
   const prevPulse = usePlayer((s) => s.prevPulse);

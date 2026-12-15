@@ -13,6 +13,9 @@ interface AudioEvent {
   revision: number;
   status?: number;
   message?: string;
+  sleepAfterTrack?: boolean;
+  sleepEndsAt?: number;
+  routeRevision?: number;
 }
 
 interface AudioBridge {
@@ -48,6 +51,7 @@ export class NativeAudio {
   private failed = false;
   private revision = 0;
   private selecting = false;
+  private pendingSeek?: number;
 
   constructor(
     private readonly element: HTMLAudioElement,
@@ -79,8 +83,9 @@ export class NativeAudio {
 
   /** Detach the old clock before resolving a new song. During a refresh
    * the old player is still the source of pause and route-change events. */
-  select(autoplay: boolean) {
+  select(autoplay: boolean, startSec = 0) {
     this.stop();
+    this.position = startSec;
     this.selecting = true;
     this.paused = !autoplay;
   }
@@ -102,6 +107,7 @@ export class NativeAudio {
 
   load(url: string, position: number, duration: number, source: Source, routeRevision?: number): Promise<void> {
     const autoplay = !this.paused;
+    if (this.pendingSeek !== undefined) position = Math.min(this.pendingSeek, duration || Infinity);
     this.stop();
     this.id = crypto.randomUUID();
     this.position = position;
@@ -116,7 +122,12 @@ export class NativeAudio {
 
   stop(preserveIntent = false) {
     this.selecting = preserveIntent;
-    if (!preserveIntent) this.paused = true;
+    if (!preserveIntent) {
+      this.paused = true;
+      this.position = this.duration = 0;
+      this.ended = this.failed = this.seeking = false;
+      this.pendingSeek = undefined;
+    }
     if (!this.id) return;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
@@ -142,6 +153,15 @@ export class NativeAudio {
     }
   }
 
+  /** Repeat-one must check the route before rewinding the ended AVPlayer. */
+  async replay(routeRevision: number): Promise<void> {
+    if (!this.id || !this.ended) return;
+    this.ended = this.paused = false;
+    this.position = 0;
+    this.emit('play');
+    await this.send('play', { revision: ++this.revision, routeRevision });
+  }
+
   private async transport(paused: boolean) {
     if ((!this.id && !this.selecting) || this.paused === paused) return;
     this.position = this.time();
@@ -153,7 +173,14 @@ export class NativeAudio {
   }
 
   private seek(position: number) {
-    if (!this.id || !Number.isFinite(position)) return;
+    if (!Number.isFinite(position)) return;
+    if (this.selecting || this.failed) {
+      // No URL yet. Use the most recent seek as the native load position.
+      this.pendingSeek = this.position = Math.max(0, Math.min(this.duration || Infinity, position));
+      this.emit('timeupdate');
+      return;
+    }
+    if (!this.id) return;
     this.seeking = true;
     this.ended = false;
     this.position = Math.max(0, Math.min(this.duration || Infinity, position));
@@ -216,7 +243,8 @@ export class NativeAudio {
       if (this.ended) return;
       this.ended = this.paused = true;
       this.moving = false;
-      this.emit('ended');
+      const sleepAfterTrack = e.sleepAfterTrack || (e.sleepEndsAt != null && Date.now() >= e.sleepEndsAt);
+      this.element.dispatchEvent(new CustomEvent('ended', { detail: { sleepAfterTrack, routeRevision: e.routeRevision } }));
     } else {
       this.paused = e.paused;
       const wasMoving = this.moving;

@@ -114,10 +114,12 @@ final class PageHandler: NSObject, WKScriptMessageHandlerWithReply {
                 replyHandler(controller?.audioPlayer.routeRevision ?? -1, nil)
             case "detachedAudio":
                 replyHandler(controller?.audioPlayer.detachedAudio() as Any? ?? NSNull(), nil)
-            case "audio":
+            case "sleepTimer", "audio":
                 guard let controller else { return replyHandler(nil, "The app is closing.") }
                 do {
-                    replyHandler(try controller.audioPlayer.handle(params), nil)
+                    let audio = controller.audioPlayer
+                    if method == "sleepTimer" { replyHandler(try audio.sleepTimer(params), nil) }
+                    else { replyHandler(try audio.handle(params), nil) }
                 } catch {
                     replyHandler(nil, error.localizedDescription)
                 }

@@ -28,7 +28,10 @@ export default function PlaylistPage() {
   if (!playlist.data || !header) return <PlaylistSkeleton />;
 
   const tracks = playlist.data.pages.flatMap((page) => page.tracks);
-  const context = { source: { title: header.title, type: 'playlist' as const, id } };
+  const context = {
+    source: { title: header.title, type: 'playlist' as const, id },
+    more: playlist.data.pages.at(-1)?.next,
+  };
   return (
     <>
       <DetailHeader
@@ -38,7 +41,7 @@ export default function PlaylistPage() {
         onPlay={() => playList(tracks, 0, context)}
         onShuffle={() => shuffleList(tracks, context)}
       />
-      <TrackList tracks={tracks} variant="playlist" onNearEnd={onNearEnd} source={context.source} />
+      <TrackList tracks={tracks} variant="playlist" onNearEnd={onNearEnd} source={context.source} more={context.more} />
       {isFetchingNextPage && <div className="flex justify-center py-5 type-callout text-secondary">Loading more songs…</div>}
       {playlist.isFetchNextPageError && <LoadMoreError onRetry={() => void fetchNextPage()} />}
       <footer className={detailFooter}>

@@ -13,6 +13,12 @@ const RESTORE_TIMEOUT_MS = 600;
 const SCROLL_EPSILON_PX = 2;
 
 let lastNonSettingsHref = '/home';
+let lastOutsideIndex: number | undefined;
+
+export function settingsReturnDelta(): number | undefined {
+  const index = window.history.state?.idx;
+  if (typeof index === 'number' && lastOutsideIndex !== undefined && lastOutsideIndex < index) return lastOutsideIndex - index;
+}
 let lastSearchHref = '/search';
 const savedScrollByKey = new Map<string, number>();
 
@@ -33,6 +39,7 @@ export function recordLocation(location: RouteLocationLike): void {
   const href = toHref(location);
   if (!isSettingsPath(location.pathname)) {
     lastNonSettingsHref = href;
+    if (config.ios && typeof window !== 'undefined') lastOutsideIndex = window.history.state?.idx;
   }
   if (location.pathname === '/search') {
     lastSearchHref = href;
@@ -84,6 +91,7 @@ export function scrollPageToTop(): void {
 
 /** Reset helper for unit tests. */
 export function resetNavigationMemory(): void {
+  lastOutsideIndex = undefined;
   lastNonSettingsHref = '/home';
   lastSearchHref = '/search';
   savedScrollByKey.clear();

@@ -41,6 +41,9 @@ export function useExtension(): ExtensionStatus {
   const query = useQuery({
     queryKey: extensionQueryKey,
     queryFn: detect,
+    // The on-device relay answers even when WebKit missed an online event.
+    networkMode: config.ios ? 'always' : 'online',
+    refetchOnReconnect: true,
     staleTime: 30_000,
     gcTime: Infinity,
     retry: false,

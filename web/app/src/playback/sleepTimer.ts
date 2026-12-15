@@ -54,6 +54,19 @@ export const clampCustom = (minutes: number) =>
 
 export const useSleepTimer = create<SleepTimerState>()(() => ({ endsAt: null, afterTrack: false, ...loadPrefs() }));
 
+type Schedule = Pick<SleepTimerState, 'endsAt' | 'afterTrack'>;
+interface SleepBridge {
+  sleepTimer(schedule?: Schedule): Promise<Schedule>;
+}
+
+function sleepBridge(): SleepBridge | undefined {
+  if (!config.ios || typeof window === 'undefined') return;
+  const bridge = (window as Window & { bitchordIOS?: SleepBridge }).bitchordIOS;
+  return typeof bridge?.sleepTimer === 'function' ? bridge : undefined;
+}
+
+let generation = 0;
+let nativeClock = false;
 let ticker: ReturnType<typeof setInterval> | null = null;
 let alarm: ReturnType<typeof setTimeout> | null = null;
 
@@ -87,7 +100,9 @@ function tick() {
     const remaining = endsAt - Date.now();
     if (remaining <= 0) {
       trackLog.i('sleep timer: pausing');
-      pauseForSleep();
+      // A late JS alarm must never pause a fresh Play from Control Center.
+      // With AVPlayer the clock here is only for the menu's countdown.
+      if (!nativeClock) pauseForSleep();
       finish();
       return;
     }
@@ -109,35 +124,61 @@ function tick() {
 
 /** Clears the timer; the fade lifts once the pause has landed, so the next play is at full volume. */
 function finish() {
-  stopClock();
-  setStopAfterTrack(null);
-  useSleepTimer.setState({ endsAt: null, afterTrack: false });
+  // AVPlayer consumes its own timer. A late page update must not disarm it.
+  schedule({ endsAt: null, afterTrack: false }, false);
   setTimeout(() => {
     if (!useSleepTimer.getState().endsAt && !useSleepTimer.getState().afterTrack) setSleepGain(1);
   }, 400);
 }
 
+function schedule(state: Schedule, notifyNative = true) {
+  const version = ++generation;
+  const bridge = sleepBridge();
+  nativeClock = !!bridge;
+  useSleepTimer.setState(state);
+  setStopAfterTrack(state.afterTrack ? () => {
+    // Preparing the next paused song can outlive a change of timer.
+    if (version !== generation) return;
+    trackLog.i('sleep timer: stopped after the song');
+    finish();
+  } : null);
+  if (bridge && notifyNative) {
+    void bridge.sleepTimer(state).catch(() => {
+      if (version !== generation) return;
+      nativeClock = false;
+      trackLog.w('sleep timer: native clock unavailable, using the page clock');
+    });
+  }
+  if (state.endsAt !== null || state.afterTrack) run();
+  else stopClock();
+}
+
+/** Restore before attaching AVPlayer. A cold launch has no native session,
+ * so it cannot inherit an old timer from a previous listening session. */
+export async function restoreIosSleepTimer(): Promise<void> {
+  const bridge = sleepBridge();
+  if (!bridge || generation !== 0) return;
+  try {
+    const saved = await bridge.sleepTimer();
+    if (generation !== 0 || (!saved.afterTrack && saved.endsAt === null)) return;
+    schedule(saved, false);
+  } catch {
+    trackLog.w('sleep timer: could not restore the native clock');
+  }
+}
+
 export function startSleepTimer(minutes: number): void {
-  setStopAfterTrack(null);
-  useSleepTimer.setState({ endsAt: Date.now() + minutes * 60_000, afterTrack: false });
+  schedule({ endsAt: Date.now() + minutes * 60_000, afterTrack: false });
   trackLog.i(`sleep timer: ${minutes} min`);
-  run();
 }
 
 export function sleepAfterThisSong(): void {
-  useSleepTimer.setState({ endsAt: null, afterTrack: true });
-  setStopAfterTrack(() => {
-    trackLog.i('sleep timer: stopped after the song');
-    finish();
-  });
+  schedule({ endsAt: null, afterTrack: true });
   trackLog.i('sleep timer: after this song');
-  run();
 }
 
 export function cancelSleepTimer(): void {
-  stopClock();
-  setStopAfterTrack(null);
-  useSleepTimer.setState({ endsAt: null, afterTrack: false });
+  schedule({ endsAt: null, afterTrack: false });
   setSleepGain(1);
 }
 
