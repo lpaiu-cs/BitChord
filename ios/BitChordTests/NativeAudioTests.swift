@@ -74,6 +74,37 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(events.last?["position"] as? Double), stopped, accuracy: 0.12)
     }
 
+    func testRouteLossDuringLookupAndWebProcessRestart() async throws {
+        let path = try makeAudio()
+        let center = NotificationCenter()
+        var events: [[String: Any]] = []
+        let player = NativeAudioPlayer(hold: BackgroundHold(), center: center, makeItem: { _ in AVPlayerItem(url: path) }) {
+            events.append($0)
+        }
+        defer { player.reset(); try? FileManager.default.removeItem(at: path) }
+        let route = player.routeRevision
+        center.post(name: AVAudioSession.routeChangeNotification, object: nil, userInfo: [
+            AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+        ])
+        try player.handle(["id": "pending", "action": "load", "url": media, "videoId": "fixture",
+                           "autoplay": true, "routeRevision": route])
+        try await waitFor { events.last?["event"] as? String == "ready" }
+        XCTAssertEqual(events.last?["paused"] as? Bool, true)
+        try player.handle(["id": "pending", "action": "play", "revision": 3])
+        try await waitFor { events.contains { $0["event"] as? String == "playing" } }
+        XCTAssertNil(player.detachedAudio())
+        player.pageTerminated()
+        let snapshot = try XCTUnwrap(player.detachedAudio())
+        XCTAssertEqual(snapshot["videoId"] as? String, "fixture")
+        XCTAssertEqual(snapshot["revision"] as? Int, 3)
+        XCTAssertNil(snapshot["url"])
+        try player.handle(["id": "pending", "action": "pause", "revision": 4])
+        try player.handle(["id": "pending", "action": "attach"])
+        XCTAssertNil(player.detachedAudio())
+        XCTAssertEqual(events.last?["event"] as? String, "pause")
+        XCTAssertEqual(events.last?["revision"] as? Int, 4)
+    }
+
     func testStandbyAndStaleControls() async throws {
         let path = try makeAudio()
         var events: [[String: Any]] = []

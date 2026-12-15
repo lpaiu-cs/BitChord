@@ -16,6 +16,9 @@ final class NativeAudioPlayer {
         var notifications: [NSObjectProtocol] = []
         var clock: Any?
         var deadline: Timer?
+        var videoId = ""
+        var client = ""
+        var signed = false
         var title = "BitChord"
         var artist = ""
         var artwork: String?
@@ -72,6 +75,8 @@ final class NativeAudioPlayer {
     // Version switching prepares one paused deck while the first still plays.
     private var spare: Track?
     private var interruptionID: String?
+    private var detachedID: String?
+    private(set) var routeRevision = 0
     private let center: NotificationCenter
     private var observers: [NSObjectProtocol] = []
     private lazy var controls = NativeNowPlaying { [weak self] in self?.remote($0, $1) }
@@ -94,7 +99,26 @@ final class NativeAudioPlayer {
         observers.forEach(center.removeObserver)
     }
 
+    // A web process can go away independently of the app and AVPlayer.
+    // Only keep a song which actually started. A partially prepared second
+    // deck has no owner after the page disappears.
+    func pageTerminated() {
+        guard let track = active, track.started, !track.videoId.isEmpty else { return reset() }
+        spare = nil
+        detachedID = track.id
+        controls.enableQueue(false)
+    }
+
+    func detachedAudio() -> [String: Any]? {
+        guard let track = active, track.id == detachedID else { return nil }
+        track.sample()
+        return ["id": track.id, "videoId": track.videoId, "revision": track.revision,
+                "client": track.client, "signed": track.signed, "position": track.position,
+                "duration": track.duration, "paused": !track.wantsPlay]
+    }
+
     func reset() {
+        detachedID = nil
         active = nil
         spare = nil
         interruptionID = nil
@@ -142,7 +166,15 @@ final class NativeAudioPlayer {
             guard let url = Self.mediaURL(params["url"] as? String) else { throw invalid }
             let position = params["position"] as? Double ?? 0
             guard position.isFinite, position >= 0 else { throw invalid }
-            let track = Track(id: id, item: makeItem(url), position: position, autoplay: params["autoplay"] as? Bool ?? false)
+            // Headphones may have been removed between selecting the song
+            // and receiving its URL, when there was no player to pause.
+            let routeUnchanged = (params["routeRevision"] as? Int ?? routeRevision) == routeRevision
+            let autoplay = routeUnchanged && params["autoplay"] as? Bool == true
+            let track = Track(id: id, item: makeItem(url), position: position, autoplay: autoplay)
+            if detachedID != nil { reset() }
+            track.videoId = params["videoId"] as? String ?? ""
+            track.client = params["client"] as? String ?? ""
+            track.signed = params["signed"] as? Bool ?? false
             metadata(track, params)
             if active == nil || track.wantsPlay || active?.id == id {
                 active = track
@@ -161,6 +193,12 @@ final class NativeAudioPlayer {
             track.revision = revision
         }
         switch action {
+        case "attach":
+            if track === active, detachedID == id {
+                detachedID = nil
+                controls.enableQueue(true)
+                sync()
+            }
         case "metadata":
             metadata(track, params)
             if track === active, track.ready { publish(track) }
@@ -181,6 +219,7 @@ final class NativeAudioPlayer {
             guard let seconds = params["position"] as? Double, seconds.isFinite else { throw invalid }
             seek(track, max(0, seconds))
         case "stop":
+            if detachedID == id { detachedID = nil }
             if track === spare { spare = nil }
             else {
                 active = spare
@@ -413,14 +452,16 @@ final class NativeAudioPlayer {
     }
 
     private func sessionChanged(_ note: Notification) {
+        if note.name == AVAudioSession.routeChangeNotification,
+           note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+            routeRevision += 1
+            if let active { pause(active) }
+            return
+        }
         guard let track = active else { return }
         switch note.name {
         case UIApplication.didEnterBackgroundNotification:
             if track.wantsPlay && track.state == "waiting" { hold.hold(seconds: 25) }
-        case AVAudioSession.routeChangeNotification:
-            if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
-                pause(track)
-            }
         case AVAudioSession.interruptionNotification:
             if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
                 if track.wantsPlay {
@@ -440,6 +481,9 @@ final class NativeAudioPlayer {
             pause(track)
             guard track.state != "error", let asset = track.item.asset as? AVURLAsset else { return }
             let replacement = Track(id: track.id, item: makeItem(asset.url), position: track.position, autoplay: false)
+            replacement.videoId = track.videoId
+            replacement.client = track.client
+            replacement.signed = track.signed
             replacement.revision = track.revision
             replacement.title = track.title
             replacement.artist = track.artist

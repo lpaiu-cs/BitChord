@@ -529,8 +529,8 @@ function avPlayer() {
 
 it('uses AVPlayer for the entire song and syncs its clock after a long web suspension', async () => {
   const { engine, audio, send, lastLoad, notify, listeners } = avPlayer();
-  const started = engine.load('withavplay1');
-  await vi.waitFor(() => expect(lastLoad()).toMatchObject({ url: playlist, position: 0, autoplay: true }));
+  const started = engine.load('withavplay1', { routeRevision: Promise.resolve(7) });
+  await vi.waitFor(() => expect(lastLoad()).toMatchObject({ url: playlist, position: 0, autoplay: true, routeRevision: 7 }));
   expect(session.configure).not.toHaveBeenCalled();
   expect(session.loadFile).not.toHaveBeenCalled();
   notify('ready');
@@ -639,5 +639,22 @@ it('detaches the old AVPlayer immediately when selecting a song whose lookup is 
   await vi.waitFor(() => expect(lastLoad()?.id).not.toBe(id));
   notify('playing');
   await next;
+  await engine.stop();
+});
+
+it('attaches a restarted page to the same AVPlayer and preserves control ordering', async () => {
+  const { engine, audio, send, notify } = avPlayer();
+  const source = { id: 'still-here', videoId: 'withavplay1', revision: 3 };
+  engine.attachNative({ ...source, client: 'VISIONOS', signed: false, duration: 210, position: 63, paused: false });
+  expect(send).toHaveBeenCalledWith({ action: 'attach', id: source.id });
+  notify('playing', { ...source, position: 68 });
+  expect(audio.currentTime).toBeCloseTo(68, 1);
+  audio.pause();
+  expect(send).toHaveBeenCalledWith({ action: 'pause', id: source.id, revision: 4 });
+  notify('playing', source);
+  expect(audio.paused).toBe(true);
+  await audio.play();
+  notify('pause', { ...source, revision: 5, paused: true });
+  expect(audio.paused).toBe(true);
   await engine.stop();
 });

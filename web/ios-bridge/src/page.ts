@@ -36,6 +36,12 @@ const app = {
   audio(params: Record<string, unknown>): Promise<void> {
     return callNative(HANDLER, 'audio', params);
   },
+  audioRouteRevision(): Promise<number> {
+    return callNative(HANDLER, 'audioRouteRevision');
+  },
+  detachedAudio(): Promise<unknown> {
+    return callNative(HANDLER, 'detachedAudio');
+  },
   onAudio(listener: (data: unknown) => void) {
     return onNative('audio.event', listener);
   },

@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { config } from '@/config';
 import { recordPlay } from '@/data/music/deviceHistory';
 import type { QueueEntry } from '@/playback/queue/timeline';
-import { getCanonicalOrder, getShownPlayhead, restoreLastPlayback, restoreQueue, usePlayer } from '@/state/player';
+import { getCanonicalOrder, getShownPlayhead, reconnectIosAudio, restoreLastPlayback, restoreQueue, usePlayer } from '@/state/player';
 
 /** The whole queue, written when it changes. */
 const QUEUE_KEY = 'bitchord:ios:queue';
@@ -121,6 +121,7 @@ export function useIosPlaybackSync(): void {
       }
     }
     finishMigration(restored);
+    void reconnectIosAudio().catch(() => { /* The saved queue still works without a live player. */ });
 
     let queueTimer: ReturnType<typeof setTimeout> | undefined;
     let heardEntry: string | undefined;

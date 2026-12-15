@@ -267,9 +267,25 @@ final class SmokeTests: XCTestCase {
                     !window.webAudioStarted;
                 """) as? Bool
             XCTAssertEqual(advanced, true, "AVPlayer must own the clock while the web view shows the same progress")
-            _ = try await evaluate("document.querySelector('button[aria-label=\"Pause\"]')?.click(); return true")
+            // Drive the process-termination delegate and load the page again.
+            // The original player should still be advancing behind the new UI.
+            let before = try await evaluate("return nativeEvents.at(-1).id") as? String
+            try await waitFor("!!localStorage.getItem('bitchord:ios:queue')", timeout: 5)
+            controller.webViewWebContentProcessDidTerminate(controller.webView)
+            let pause = "document.querySelector('button[aria-label=\"Pause\"]')"
+            try await waitFor("!window.nativeEvents && !!\(pause)", timeout: 15)
+            _ = try await evaluate("""
+                window.nativeEvents = [];
+                window.stopObservingAudio = window.bitchordIOS.onAudio(e => nativeEvents.push(e));
+                return true;
+                """)
+            try await waitFor("nativeEvents.some(e => e.event === 'time' && e.position >= \(start + 2))", timeout: 10)
+            let after = try await evaluate("return nativeEvents.at(-1).id") as? String
+            XCTAssertNotNil(before)
+            XCTAssertEqual(before, after)
+            _ = try await evaluate("\(pause).click(); return true")
             try await waitFor("nativeEvents.some(e => e.event === 'pause')", timeout: 5)
-            _ = try await evaluate("stopObservingAudio(); delete HTMLAudioElement.prototype.play; return true")
+            _ = try await evaluate("stopObservingAudio(); return true")
             return
         }
         // Only the bot check is about this machine; any other refusal is a finding.
@@ -300,9 +316,9 @@ final class SmokeTests: XCTestCase {
     }
 
     /// Runs a function body in the page's world (or [world]) and returns its result.
-    private func evaluate(_ body: String, in world: WKContentWorld = .page) async throws -> Any? {
+    private func evaluate(_ body: String, in world: WKContentWorld? = nil) async throws -> Any? {
         try await withCheckedThrowingContinuation { continuation in
-            controller.webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: world) { result in
+            controller.webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: world ?? .page) { result in
                 switch result {
                 case let .success(value): continuation.resume(returning: value)
                 case let .failure(error): continuation.resume(throwing: error)

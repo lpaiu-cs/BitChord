@@ -1,4 +1,8 @@
 import { MediaAccessError } from './iosAudio';
+import type { PlayerClientName } from './resolver';
+
+type Source = { videoId: string; client: PlayerClientName; signed: boolean };
+export type DetachedAudio = Source & Pick<AudioEvent, 'id' | 'position' | 'duration' | 'paused' | 'revision'>;
 
 interface AudioEvent {
   id: string;
@@ -12,6 +16,8 @@ interface AudioEvent {
 }
 
 interface AudioBridge {
+  audioRouteRevision?(): Promise<number>;
+  detachedAudio?(): Promise<DetachedAudio | null>;
   audio(params: Record<string, unknown>): Promise<void>;
   onAudio(listener: (event: AudioEvent) => void): () => void;
 }
@@ -79,7 +85,22 @@ export class NativeAudio {
     this.paused = !autoplay;
   }
 
-  load(url: string, position: number, duration: number): Promise<void> {
+  /** Reconnect after WebKit replaced the document without touching the stream. */
+  attach(snapshot: DetachedAudio) {
+    if (this.id === snapshot.id) return;
+    this.id = snapshot.id;
+    this.revision = snapshot.revision;
+    this.position = snapshot.position;
+    this.duration = snapshot.duration;
+    this.paused = snapshot.paused;
+    this.ready = true;
+    this.unsubscribe = this.bridge.onAudio((event) => this.receive(event));
+    // Read the latest state after subscribing. The song could have finished
+    // or been paused from Control Center since the snapshot.
+    void this.send('attach');
+  }
+
+  load(url: string, position: number, duration: number, source: Source, routeRevision?: number): Promise<void> {
     const autoplay = !this.paused;
     this.stop();
     this.id = crypto.randomUUID();
@@ -89,7 +110,7 @@ export class NativeAudio {
     this.ended = this.ready = this.failed = this.seeking = false;
     this.unsubscribe = this.bridge.onAudio((event) => this.receive(event));
     const started = new Promise<void>((resolve, reject) => { this.pending = { resolve, reject }; });
-    void this.send('load', { url, position, autoplay, duration });
+    void this.send('load', { url, position, autoplay, duration, routeRevision, ...source });
     return started;
   }
 

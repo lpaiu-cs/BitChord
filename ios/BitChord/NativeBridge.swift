@@ -110,6 +110,10 @@ final class PageHandler: NSObject, WKScriptMessageHandlerWithReply {
             case "release":
                 controller?.hold.release()
                 replyHandler(NSNull(), nil)
+            case "audioRouteRevision":
+                replyHandler(controller?.audioPlayer.routeRevision ?? -1, nil)
+            case "detachedAudio":
+                replyHandler(controller?.audioPlayer.detachedAudio() as Any? ?? NSNull(), nil)
             case "audio":
                 guard let controller else { return replyHandler(nil, "The app is closing.") }
                 do {

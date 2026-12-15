@@ -1073,6 +1073,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
   const token = ++loadToken;
   // Don't let the outgoing song finish against the new queue index while
   // waiting for a music-only match or a player response.
+  const routeRevision = config.ios ? audioBridge()?.audioRouteRevision?.().catch(() => -1) : undefined;
   const outgoing = decks?.[active]?.engine;
   if (outgoing?.native) void outgoing.stop();
 
@@ -1107,7 +1108,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     all[1 - active]!.engine.stop().catch(() => {});
     deck.gain = 1;
     applyVolumes();
-    const track = await deck.engine.load(entry.track.videoId, { startSec, autoplay, manualRetry, meta: metaOf(entry.track), inParty: inParty() });
+    const track = await deck.engine.load(entry.track.videoId, { startSec, autoplay, manualRetry, routeRevision, meta: metaOf(entry.track), inParty: inParty() });
     if (token !== loadToken) return;
     applyTrack(track, entry.track);
     if (!autoplay || (config.ios && deck.audio.paused)) usePlayer.setState({ status: 'paused' });
@@ -1830,6 +1831,10 @@ function bindElement(deck: Deck, n: number) {
     });
   }
   if (deck.engine.native) {
+    // A lock-screen seek while paused must also persist the new playhead.
+    element.addEventListener('seeked', () => {
+      if (inFront() && element.paused) usePlayer.setState((s) => ({ deck: s.deck + 1 }));
+    });
     element.addEventListener('previous', () => { if (inFront()) usePlayer.getState().previous(); });
     element.addEventListener('next', () => { if (inFront()) usePlayer.getState().next(); });
     return;
@@ -1977,6 +1982,29 @@ export function restoreLastPlayback({
   }));
   updateMediaSession(nowPlaying);
   return true;
+}
+
+/** Only a web process restart leaves a live AVPlayer. A cold launch stays paused. */
+export async function reconnectIosAudio(): Promise<void> {
+  const bridge = audioBridge();
+  if (!bridge?.detachedAudio || decks) return;
+  const token = loadToken;
+  const snapshot = await bridge.detachedAudio();
+  if (!snapshot) return;
+  const { nowPlaying } = usePlayer.getState();
+  if (token === loadToken && nowPlaying?.videoId === snapshot.videoId) {
+    const deck = (await getDecks())[active]!;
+    if (token === loadToken && nowPlaying === usePlayer.getState().nowPlaying && deck.engine.native) {
+      restoredPositionSec = null;
+      deck.holds = { videoId: snapshot.videoId, durationSec: snapshot.duration };
+      deck.engine.attachNative(snapshot);
+      usePlayer.setState((s) => ({ deck: s.deck + 1 }));
+      return;
+    }
+  }
+  // Never control a different song with the restored queue. The id makes
+  // this harmless if the listener has already selected something new.
+  await bridge.audio({ action: 'stop', id: snapshot.id });
 }
 
 /** The order shuffle came from (entry ids and their places), for keeping across a restart (iosPlaybackSync.ts). */

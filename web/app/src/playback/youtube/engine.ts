@@ -29,7 +29,7 @@ import {
 } from '@/addons/upgrade';
 import { getInnertube, getSignedInnertube } from './innertube';
 import { HLS_MIME, iosAudioPlaylist, MediaAccessError, requestPlaybackSession, watchIosBuffering } from './iosAudio';
-import { NativeAudio, audioBridge } from './nativeAudio';
+import { NativeAudio, audioBridge, type DetachedAudio } from './nativeAudio';
 import { premiumRouteActive } from './premium';
 import {
   CLIENT_ATTEMPTS,
@@ -109,6 +109,8 @@ export interface LoadOptions {
   manualRetry?: boolean;
   /** Keep any pause received while refreshing an expiring iOS stream. */
   recovering?: boolean;
+  /** Capture the output route before any asynchronous music-only lookup. */
+  routeRevision?: Promise<number>;
   /** The queue's metadata for a YouTube Music track: what its addon copy is looked for with. */
   meta?: TrackMeta | null;
   /** In a Listen Together party: Direct Source Stream stays off, as on the phone, so a sync never waits on an addon. */
@@ -170,6 +172,7 @@ export class YouTubeEngine {
   readonly audio: HTMLAudioElement;
   readonly native?: NativeAudio;
   private player: shaka.Player | null = null;
+  private routeRevision?: Promise<number>;
   private adapter: SabrStreamingAdapter | null = null;
   private yt: Innertube | null = null;
   private generation = 0;
@@ -221,6 +224,12 @@ export class YouTubeEngine {
     // otherwise, which is Safari: unsupported, but it must not crash.
     const opus = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/webm; codecs="opus"');
     this.preferredCodecs = opus ? ['opus', 'mp4a'] : ['mp4a'];
+  }
+
+  attachNative(snapshot: DetachedAudio) {
+    const { videoId, client, signed } = snapshot;
+    this.current = { videoId, client, signed };
+    this.native?.attach(snapshot);
   }
 
   private async ensurePlayer(): Promise<shaka.Player> {
@@ -300,12 +309,15 @@ export class YouTubeEngine {
    */
   async load(
     videoId: string,
-    { startSec = 0, autoplay = true, manualRetry = false, recovering = false, meta = null, inParty = false, youtubeOnly = false, isVideo = false }: LoadOptions = {},
+    { startSec = 0, autoplay = true, manualRetry = false, recovering = false, routeRevision, meta = null, inParty = false, youtubeOnly = false, isVideo = false }: LoadOptions = {},
   ): Promise<LoadedTrack> {
     const generation = ++this.generation;
     this.loading = true;
     this.abandonTrack();
-    if (!recovering) this.native?.select(autoplay);
+    if (this.native) {
+      this.routeRevision = routeRevision ?? audioBridge()?.audioRouteRevision?.().catch(() => -1);
+      if (!recovering) this.native.select(autoplay);
+    }
     const started = performance.now();
     trackLog.i(`loading at ${startSec.toFixed(1)}s`, videoId);
     try {
@@ -940,15 +952,18 @@ export class YouTubeEngine {
    * when a response has no usable audio-only HLS playlist. */
   private async loadIosAudio(
     player: shaka.Player | null,
-    { videoId, client, info, yt, preparedAudio }: ResolvedPlayer,
+    { videoId, client, info, yt, preparedAudio, signed }: ResolvedPlayer,
     startSec: number,
     generation: number,
     autoplay: boolean,
   ): Promise<SelectedAudio> {
     if (!this.native) requestPlaybackSession();
-    const loadNative = (url: string) => startup(
-      this.native!.load(url, startSec, info.basic_info?.duration ?? 0), 'iOS audio playback',
-    );
+    const loadNative = async (url: string) => {
+      const revision = await this.routeRevision;
+      this.checkCurrent(generation);
+      const source = { videoId, client, signed };
+      return startup(this.native!.load(url, startSec, info.basic_info?.duration ?? 0, source, revision), 'iOS audio playback');
+    };
     const master = info.streaming_data?.hls_manifest_url;
     if (master && (this.native || this.audio.canPlayType(HLS_MIME))) {
       const playlist = await timed('audio playlist', videoId, async () => {

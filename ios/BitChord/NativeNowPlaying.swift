@@ -23,6 +23,12 @@ final class NativeNowPlaying {
         for (remote, token) in targets { remote.removeTarget(token) }
     }
 
+    func enableQueue(_ enabled: Bool) {
+        let center = MPRemoteCommandCenter.shared()
+        center.nextTrackCommand.isEnabled = enabled
+        center.previousTrackCommand.isEnabled = enabled
+    }
+
     func reset() {
         coverTask?.cancel()
         coverTask = nil
