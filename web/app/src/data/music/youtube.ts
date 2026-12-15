@@ -36,9 +36,22 @@ export function uniqueById<T extends Track | MusicItem>(items: T[]): T[] {
   });
 }
 
-const videoHits = (page: YT.Search) => uniqueById(youtubeTracks(page.results));
+// A confirmation prompt can arrive as a successful search with the same
+// EMPTY_SEARCH icon as ordinary no-results. Preserve its message and stop.
+function searchRows(page: YT.Search) {
+  const [only] = page.results;
+  if (page.results.length === 1 && only?.type === 'BackgroundPromo') {
+    const prompt = only as YTNodes.BackgroundPromo;
+    if (prompt.cta_button && prompt.title?.text) {
+      throw new Error(['YouTube', prompt.title.text, prompt.body_text?.text].filter(Boolean).join(' · '));
+    }
+  }
+  return page.results;
+}
+
+const videoHits = (page: YT.Search) => uniqueById(youtubeTracks(searchRows(page)));
 const playlistHits = (page: YT.Search) =>
-  uniqueById(page.results.map(youtubePlaylistItem).filter((item): item is MusicItem => !!item));
+  uniqueById(searchRows(page).map(youtubePlaylistItem).filter((item): item is MusicItem => !!item));
 
 // Searching on behalf of a Spotify import or a shelf must not add dozens of
 // searches to the listener's Google account.

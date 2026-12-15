@@ -2,6 +2,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { getDiscoveryClient } from './innertube';
 
+vi.mock('@/config', () => ({ config: { ios: true } }));
+
 afterEach(() => vi.unstubAllGlobals());
 
 it('gets Korean completions anonymously without loading the player, session config or IndexedDB', async () => {
@@ -16,4 +18,32 @@ it('gets Korean completions anonymously without loading the player, session conf
   expect(fetch).toHaveBeenCalledWith(expect.objectContaining({
     hostname: 'suggestqueries-clients6.youtube.com', search: expect.stringContaining('oe=utf-8'),
   }), expect.objectContaining({ credentials: 'omit' }));
+});
+
+it.each(['songs', 'completions'])('cancels a stalled iOS search for %s', async (kind) => {
+  const client = await getDiscoveryClient('public');
+  vi.useFakeTimers();
+  const abort = vi.fn();
+  const fetch = vi.fn((_url: URL, { signal }: RequestInit) => new Promise<Response>((_, reject) => {
+    signal!.addEventListener('abort', () => {
+      abort();
+      reject(new DOMException('Aborted', 'AbortError'));
+    });
+  }));
+  vi.stubGlobal('fetch', fetch);
+  try {
+    const request = kind === 'songs' ? client.search('아이유', { type: 'video' }) : client.getSearchSuggestions('아이유');
+    const result = expect(request).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(kind === 'songs' ? 12_001 : 4_001);
+    expect(abort).toHaveBeenCalledOnce();
+    await result;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reports a search denial without leaking the request URL or response body', async () => {
+  const client = await getDiscoveryClient('public');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('not public', { status: 403 })));
+  await expect(client.search('아이유', { type: 'video' })).rejects.toThrow('YouTube declined this search (HTTP 403).');
 });

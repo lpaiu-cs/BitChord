@@ -39,8 +39,8 @@ import { isLibrarySection, LIKED_MUSIC_PLAYLIST, type LibrarySection } from './l
 import type { AlbumPage, BrowseLink, BrowsePage, HeaderInfo, PlaylistPage, Shelf, Track } from './types';
 
 // TanStack Query for every browse request (prompt §1: caching, dedupe,
-// retries). YouTube requests need the extension, so every query waits for it;
-// pages render their install prompt instead when it's missing.
+// retries). Browser requests wait for the extension. The iOS app can make
+// public searches directly with its own network proxy.
 
 const STALE = 10 * 60_000;
 
@@ -139,12 +139,16 @@ export function useSuggestions(input: string) {
     const timer = setTimeout(() => setDebounced(input.trim()), 150);
     return () => clearTimeout(timer);
   }, [input]);
+  // While typing on iOS, no row from the old query should remain tappable.
+  const term = config.ios && debounced !== input.trim() ? '' : debounced;
   return useQuery({
-    queryKey: ['music', 'suggestions', debounced],
-    queryFn: () => fetchSuggestions(debounced),
-    enabled: ready && debounced.length > 0,
+    queryKey: ['music', 'suggestions', term],
+    queryFn: () => fetchSuggestions(term),
+    enabled: (config.ios || ready) && term.length > 0,
     staleTime: STALE,
-    placeholderData: (previous) => previous,
+    // Public completions use the iOS proxy, independent of the account bridge.
+    ...(config.ios ? { networkMode: 'always', retry: false } as const : {}),
+    placeholderData: (previous) => config.ios ? undefined : previous,
   });
 }
 

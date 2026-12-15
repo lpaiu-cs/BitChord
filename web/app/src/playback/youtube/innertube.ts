@@ -1,4 +1,5 @@
 import type { Innertube, Types } from 'youtubei.js/web';
+import { config } from '@/config';
 import { getBridge } from '@/extension/bridge';
 import { ensureYtAuth, identityOf, noteMusicIdentity } from '@/extension/useYtAuth';
 import { trackLog } from '../trackLog';
@@ -67,7 +68,7 @@ export async function getDiscoveryClient(as: 'public' | 'current' | 'signed'): P
   if (existing) return existing;
   const creating = import('youtubei.js/web').then(async ({ Innertube }) => {
     const yt = await Innertube.create({
-      fetch: signed ? signedFetch : simpleRequestFetch,
+      fetch: signed ? signedFetch : discoveryFetch,
       generate_session_locally: true,
       retrieve_innertube_config: false,
       retrieve_player: false,
@@ -80,6 +81,41 @@ export async function getDiscoveryClient(as: 'public' | 'current' | 'signed'): P
   });
   discovery.set(signed, creating);
   return creating;
+}
+
+/** Only transport failures are safe to refresh on reconnect or return to the app. */
+export class SearchConnectionError extends Error {}
+
+/** WKWebView's native proxy can wait a minute for a disconnected request.
+ * Limit only anonymous iOS search. Browse, player and signed requests keep
+ * their own timing, and an HTTP refusal is never a reason to try another client. */
+async function discoveryFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = new URL(input instanceof Request ? input.url : input.toString());
+  const suggestions = url.hostname === 'suggestqueries-clients6.youtube.com' && url.pathname === '/complete/search';
+  const search = url.hostname === 'www.youtube.com' && url.pathname === '/youtubei/v1/search';
+  if (!config.ios || !(search || suggestions)) return simpleRequestFetch(input, init);
+
+  const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(cancel, suggestions ? 4_000 : 12_000);
+  let response: Response;
+  try {
+    response = await simpleRequestFetch(input, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new SearchConnectionError(controller.signal.aborted
+      ? 'The search timed out. Check your connection and try again.'
+      : 'Couldn’t reach YouTube. Check your connection and try again.');
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
+  if (response.status >= 500) throw new SearchConnectionError('YouTube search is temporarily unavailable.');
+  if (!response.ok) throw new Error(`YouTube declined this search (HTTP ${response.status}).`);
+  return response;
 }
 
 /** The Android Music version YouTube currently serves timed lyrics to. */
