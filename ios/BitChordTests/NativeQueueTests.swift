@@ -541,6 +541,8 @@ final class NativeQueueTests: XCTestCase {
     func testBufferProgressAllowsSlowSegmentsAndDetectsASilentHang() {
         var progress = BufferProgress()
         XCTAssertFalse(progress.isStuck(position: 29.91, loadedEnd: 30, now: 12))
+        XCTAssertFalse(progress.isStuck(position: 29.91, loadedEnd: 30, now: 23, after: 12))
+        XCTAssertTrue(progress.isStuck(position: 29.91, loadedEnd: 30, now: 24, after: 12))
         XCTAssertFalse(progress.isStuck(position: 29.91, loadedEnd: 30, now: 54))
         XCTAssertFalse(progress.isStuck(position: 29.91, loadedEnd: 40, now: 60))
         XCTAssertFalse(progress.isStuck(position: 30.45, loadedEnd: 40, now: 118))
@@ -563,6 +565,27 @@ final class NativeQueueTests: XCTestCase {
         try await fixture.playing(first, sequence: 0)
         XCTAssertEqual(fixture.requests, [first.video, first.video])
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(player.detachedAudio()?["position"] as? Double), 7.9)
+    }
+
+    func testRepeatedPathChangesShareTheSameRetryBudget() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        try await fixture.start(player, [first])
+        player.pageTerminated()
+        for attempt in 1...3 {
+            player.networkChanged(available: false, metered: false)
+            fixture.events.removeAll()
+            NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification,
+                                            object: try XCTUnwrap(fixture.items.last))
+            player.networkChanged(available: true, metered: true)
+            if attempt < 3 {
+                try await fixture.playing(first, sequence: 0)
+            } else {
+                try await fixture.waitFor { fixture.events.last?["event"] as? String == "error" }
+            }
+        }
+        XCTAssertEqual(fixture.requests.count, 3)
     }
 
     func testUnplugBeforeReconnectDoesNotStartOnSpeakers() async throws {

@@ -47,6 +47,13 @@ final class NativeAudioPlayer {
         var preferSigned = false
         var format = "file"
         var retries: [TimeInterval] = []
+        func beginRetry() -> Bool {
+            let now = ProcessInfo.processInfo.systemUptime
+            retries.removeAll { now - $0 > 90 }
+            guard retries.count < 2 else { return false }
+            retries.append(now)
+            return true
+        }
         var resumedPausedState = false
         var observations: [NSKeyValueObservation] = []
         var notifications: [NSObjectProtocol] = []
@@ -754,10 +761,7 @@ final class NativeAudioPlayer {
                 send(track, "waiting")
                 return
             }
-            let now = ProcessInfo.processInfo.systemUptime
-            track.retries.removeAll { now - $0 > 90 }
-            if networkAvailable, track.retries.count < 2 {
-                track.retries.append(now)
+            if networkAvailable, track.beginRetry() {
                 selectSource(track, delay: track.retries.count == 1 ? 0.4 : 1.5)
                 return
             }
@@ -950,12 +954,9 @@ extension NativeAudioPlayer {
         guard track === active, canResolve(track), networkAvailable, track.rescue == nil,
               track.started, track.wantsPlay, track.ready, !track.seeking,
               track.state == "waiting", track.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-              track.refusalStatus == nil, track.bufferedAhead < 0.5,
-              track.duration == 0 || track.duration - track.position > 2 else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        track.retries.removeAll { now - $0 > 90 }
-        guard track.retries.count < 2 else { return }
-        track.retries.append(now)
+              track.sourceError == nil, track.refusalStatus == nil, track.bufferedAhead < 0.5,
+              track.duration == 0 || track.duration - track.position > 2,
+              track.beginRetry() else { return }
         trace("prepareRecovery", track)
         let position = track.position
         let source = request(track.videoId, for: track)
@@ -1017,8 +1018,16 @@ extension NativeAudioPlayer {
         self.metered = metered
         guard let track = active else { return }
         discardAhead(track)
+        if !available {
+            // A stalled candidate belongs to the old network. Forget a
+            // finished transient lookup too. Keep denials and the shared
+            // retry budget, so a path change cannot bypass either.
+            track.rescue?.cancel()
+            track.rescue = nil
+            return
+        }
         if reconnected && track.awaitingNetwork && track.wantsPlay {
-            selectSource(track)
+            if track.beginRetry() { selectSource(track) } else { fail(track) }
         } else if reconnected && track.state == "waiting" && !track.awaitingNetwork {
             prepareRecovery(track)
         } else {
