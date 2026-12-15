@@ -33,6 +33,7 @@ function resolve(input: string | URL): URL | null {
 /** What the page may ask of the app. */
 const app = {
   platform: 'ios' as const,
+  nativeQueue: true,
   audio(params: Record<string, unknown>): Promise<void> {
     return callNative(HANDLER, 'audio', params);
   },

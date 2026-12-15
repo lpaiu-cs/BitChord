@@ -7,6 +7,7 @@ import { toast } from './toast';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
 import { audioBridge } from '@/playback/youtube/nativeAudio';
+import { nativeQueue, reconcileQueue, type NativeSelection } from '@/playback/youtube/nativeQueue';
 import { holdAcrossGaps, playbackDuration } from '@/lib/iosApp';
 import { queryClient } from '@/lib/queryClient';
 import { extendStation } from '@/playback/queue/builder';
@@ -191,6 +192,8 @@ function saveSettings(state: Settings) {
 interface Deck {
   engine: YouTubeEngine;
   audio: HTMLAudioElement;
+  /** Swift advanced without another page load. Wait for actual audio to log it. */
+  nativeStart?: boolean;
   /** End the iOS background hold when the listener explicitly pauses. */
   releaseHold?: () => void;
   /** The crossfade's share of the volume, 0–1. */
@@ -335,6 +338,28 @@ function getDecks(): Promise<Deck[]> {
       if (!engine.native) {
         deck.releaseHold = holdAcrossGaps(audio, { inFront: () => decks?.[active] === deck, knownSec: () => deck.holds?.durationSec ?? 0 });
       }
+      if (engine.native?.ownsQueue) {
+        engine.native.onQueueUpdate = (item) => {
+          if (decks?.[active] !== deck) return;
+          const { queue, index, autoplay, repeat } = usePlayer.getState();
+          if (queue[index]?.entryId !== item.entryId) return;
+          if (!autoplay || repeat !== 'off') item.appended = undefined;
+          const next = reconcileQueue(queue, item);
+          if (next.queue !== queue) usePlayer.setState(next);
+        };
+      }
+      engine.onNativeTransition = (item) => {
+        if (decks?.[active] !== deck) return;
+        if (item.reason === 'ended' || item.reason === 'repeat') endedListeners.forEach((listener) => listener());
+        ++loadToken;
+        cancelCrossfade();
+        const before = usePlayer.getState().queue;
+        selectNativeItem(deck, item);
+        // A queue edit posted just after Next can reach Swift on the old
+        // sequence. Republish it now, unless the queue subscription just did.
+        if (before === usePlayer.getState().queue) engine.publishNativeQueue(currentNativeQueue);
+        intent();
+      };
       engine.onFatal = (videoId, message, _permanent, resumeAt) => {
         if (decks?.[active] !== deck) return;
         if (usePlayer.getState().nowPlaying?.videoId !== videoId) return;
@@ -946,11 +971,15 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   next() {
     set((s) => ({ nextPulse: s.nextPulse + 1 }));
+    const native = decks?.[active]?.engine.native;
+    if (native?.ownsQueue && native.skip('next')) return;
     void advance(false).then(intent);
   },
 
   previous() {
     set((s) => ({ prevPulse: s.prevPulse + 1 }));
+    const native = decks?.[active]?.engine.native;
+    if (native?.ownsQueue && native.skip('previous')) return;
     const { index, queue, repeat } = get();
     // On iOS a restored song has a position before it has an audio element.
     const sec = config.ios ? getShownPlayhead()?.sec : getAudio()?.currentTime;
@@ -1262,7 +1291,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
 
   usePlayer.setState({ index: at, nowPlaying: hintOf(entry.track, entry.aliasVideoIds), status: 'loading', error: null });
   updateMediaSession(usePlayer.getState().nowPlaying);
-  if (pending && !extensionReady()) {
+  if (pending && !audioBridge()?.nativeQueue && !extensionReady()) {
     const ready = await waitForIosBridge(pending.cancel.signal);
     if (token !== loadToken || pending.cancel.signal.aborted) return;
     if (!ready) {
@@ -1293,7 +1322,11 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     all[1 - active]!.engine.stop().catch(() => {});
     deck.gain = 1;
     applyVolumes();
-    const track = await deck.engine.load(entry.track.videoId, { startSec, autoplay, manualRetry, routeRevision, meta: metaOf(entry.track), inParty: inParty() });
+    deck.nativeStart = false;
+    const track = await deck.engine.load(entry.track.videoId, {
+      startSec, autoplay, manualRetry, routeRevision, meta: metaOf(entry.track), inParty: inParty(),
+      ...(deck.engine.native?.ownsQueue && { queue: currentNativeQueue }),
+    });
     if (token !== loadToken) return;
     applyTrack(track, entry.track);
     if (config.ios ? deck.audio.paused : !autoplay) usePlayer.setState({ status: 'paused' });
@@ -1310,7 +1343,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     const canSkip = auto && autoplay && pause === pauseGeneration;
     // A refusal before startStream leaves the outgoing file on the element.
     // Don't keep hearing it or resume the failed song at the previous one's time.
-    if (config.ios && deck?.holds && deck.holds.videoId !== entry.track.videoId) {
+    if (config.ios && deck?.holds && deck.holds.videoId !== entry.track.videoId && !deck.engine.native?.ownsQueue) {
       deck.holds = null;
       deck.audio.pause();
       await deck.engine.stop().catch(() => {});
@@ -1434,7 +1467,7 @@ function afterTrackStarted() {
  * while this one plays, before the short background handoff window.
  */
 function prepareNextStream() {
-  if (!config.ios || !decks) return;
+  if (!config.ios || !decks || decks[active]!.engine.native?.ownsQueue) return;
   const { queue, index, repeat, status } = usePlayer.getState();
   if (status !== 'playing' || decks[active]!.engine.isLoading) return;
   const next = queue[index + 1] ?? (repeat === 'all' ? queue[0] : undefined);
@@ -1442,11 +1475,24 @@ function prepareNextStream() {
   void decks[active]!.engine.prepare(id).catch(() => undefined);
 }
 
+function currentNativeQueue() {
+  return nativeQueue(usePlayer.getState(), !!playlistCursor, inParty(), musicOnlyActive());
+}
+
 if (config.ios) {
   // A queue edit (Play Next, a move, shuffle, a Music Only swap) can change
   // which track is next: prepare that one instead.
   let preparing: ReturnType<typeof setTimeout> | undefined;
   usePlayer.subscribe((s, prev) => {
+    const engine = decks?.[active]?.engine;
+    if (engine?.native?.ownsQueue) {
+      // No timer: a lock immediately after Play Next must keep that edit.
+      if (s.queue !== prev.queue || s.repeat !== prev.repeat || s.autoplay !== prev.autoplay ||
+          s.playlistPage !== prev.playlistPage || s.preferMusicOnly !== prev.preferMusicOnly) {
+        engine.publishNativeQueue(currentNativeQueue);
+      }
+      return;
+    }
     const resumed = s.status === 'playing' && prev.status !== 'playing';
     if (!resumed && s.queue === prev.queue && s.index === prev.index && s.repeat === prev.repeat) return;
     clearTimeout(preparing);
@@ -2005,7 +2051,14 @@ function bindElement(deck: Deck, n: number) {
     if (usePlayer.getState().status === 'error' && status !== 'playing') return;
     usePlayer.setState({ status });
   };
-  element.addEventListener('playing', () => set('playing'));
+  element.addEventListener('playing', () => {
+    set('playing');
+    if (inFront() && deck.nativeStart) {
+      deck.nativeStart = false;
+      afterTrackStarted();
+      convertNextMusicOnly();
+    }
+  });
   element.addEventListener('pause', () => {
     if (!element.ended) set('paused');
   });
@@ -2062,8 +2115,18 @@ function bindElement(deck: Deck, n: number) {
     element.addEventListener('seeked', () => {
       if (inFront() && element.paused) usePlayer.setState((s) => ({ deck: s.deck + 1 }));
     });
-    element.addEventListener('previous', () => { if (inFront()) usePlayer.getState().previous(); });
-    element.addEventListener('next', () => { if (inFront()) usePlayer.getState().next(); });
+    // A native queue asks the web for help only at a boundary, e.g. a
+    // playlist continuation. Never send that command straight back.
+    element.addEventListener('previous', () => {
+      if (!inFront()) return;
+      if (deck.engine.native?.ownsQueue) usePlayer.getState().seek(0);
+      else usePlayer.getState().previous();
+    });
+    element.addEventListener('next', () => {
+      if (!inFront()) return;
+      if (deck.engine.native?.ownsQueue) void advance(false).then(intent);
+      else usePlayer.getState().next();
+    });
     return;
   }
   element.addEventListener('play', () => {
@@ -2216,13 +2279,63 @@ export function restoreLastPlayback({
   return true;
 }
 
+/** Reflect the item Swift chose. Going through startAt would destroy the
+ * live player, its prepared next item and its route/sleep protections. */
+function selectNativeItem(deck: Deck, item: NativeSelection) {
+  const { queue, index } = reconcileQueue(usePlayer.getState().queue, item);
+  const entry = queue[index]!;
+  const nowPlaying = hintOf(entry.track, entry.aliasVideoIds);
+  nowPlaying.durationSec = item.duration || nowPlaying.durationSec;
+  nowPlaying.title ||= item.title ?? '';
+  nowPlaying.artist ||= item.artist ?? '';
+  nowPlaying.artworkUrl ||= item.artwork ?? null;
+  if (item.format) {
+    nowPlaying.format = item.format + ' direct';
+    nowPlaying.streamInfo = nowPlaying.format + ' via ' + item.client;
+    nowPlaying.stream = {
+      mode: 'direct', client: item.client, codec: 'AAC', itag: null,
+      bitrateKbps: null, sampleRateHz: null, channels: null,
+    };
+  }
+  restoredPositionSec = null;
+  prefetchedVideoId = null;
+  prefetching = null;
+  deck.nativeStart = true;
+  deck.holds = { videoId: item.videoId, durationSec: nowPlaying.durationSec };
+  usePlayer.setState((state) => ({
+    queue, index, nowPlaying, deck: state.deck + 1,
+    repeat: item.repeat ?? state.repeat, autoplay: item.autoplay ?? state.autoplay,
+    status: item.paused ? 'paused' : 'loading', error: null,
+  }));
+}
+
+export interface RejoinedHistory {
+  entryId: string | null;
+  historyProfile?: string;
+  completed: Track[];
+}
+
 /** Only a web process restart leaves a live AVPlayer. A cold launch stays paused. */
-export async function reconnectIosAudio(): Promise<void> {
+export async function reconnectIosAudio(onRejoin?: (data: RejoinedHistory) => void): Promise<void> {
   const bridge = audioBridge();
   if (!bridge?.detachedAudio || decks) return;
   const token = loadToken;
   const snapshot = await bridge.detachedAudio();
   if (!snapshot) return;
+  if (bridge.nativeQueue && snapshot.entryId) {
+    if (token !== loadToken) return;
+    const deck = (await getDecks())[active]!;
+    if (token !== loadToken || !deck.engine.native) return;
+    const saved = usePlayer.getState().queue;
+    selectNativeItem(deck, { ...snapshot, entryId: snapshot.entryId });
+    deck.engine.attachNative(snapshot, currentNativeQueue);
+    if (onRejoin) {
+      const rows = new Map([...saved, ...usePlayer.getState().queue].map((row) => [row.entryId, row.track]));
+      const completed = (snapshot.playedEntryIds ?? []).flatMap((id) => rows.get(id) ?? []);
+      onRejoin({ entryId: snapshot.entryId, historyProfile: snapshot.historyProfile, completed });
+    }
+    return;
+  }
   const { nowPlaying } = usePlayer.getState();
   if (token === loadToken && nowPlaying?.videoId === snapshot.videoId) {
     const deck = (await getDecks())[active]!;

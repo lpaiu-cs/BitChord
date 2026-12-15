@@ -3,16 +3,20 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryClient } from '@/lib/queryClient';
+import { extensionQueryKey } from '@/extension/useExtension';
+import { ytAuthQueryKey } from '@/extension/useYtAuth';
 
 const restoreQueue = vi.fn();
 const restoreLastPlayback = vi.fn((_: { track: unknown; positionSec: number }) => true);
 const recordPlay = vi.fn();
+const reconnectIosAudio = vi.fn();
 const subscribe = vi.fn((_listener: (state: unknown, prev: unknown) => void) => () => {});
 
 vi.mock('@/config', () => ({ config: { ios: true } }));
 vi.mock('@/data/music/deviceHistory', () => ({ recordPlay }));
 vi.mock('@/state/player', () => ({
-  reconnectIosAudio: async () => {},
+  reconnectIosAudio,
   getCanonicalOrder: () => null,
   getShownPlayhead: () => null,
   restoreLastPlayback: (args: { track: unknown; positionSec: number }) => restoreLastPlayback(args),
@@ -42,6 +46,8 @@ function mount() {
 
 beforeEach(() => {
   localStorage.clear();
+  queryClient.clear();
+  reconnectIosAudio.mockReset();
   restoreQueue.mockClear();
   restoreLastPlayback.mockClear();
   recordPlay.mockClear();
@@ -111,4 +117,30 @@ describe('useIosPlaybackSync: the first build’s record', () => {
     expect(JSON.parse(localStorage.getItem(PLACE)!)).toEqual({ entryId: 'e5', positionSec: 42 });
     expect(localStorage.getItem(OLD)).toBeNull();
   });
+});
+
+it.each([
+  ['profile', 'profile', true],
+  ['profile', 'other', false],
+  ['anonymous', 'anonymous', true],
+  ['profile', 'anonymous', false],
+  [undefined, 'profile', false],
+] as const)('defers detached history for %s until the identity %s is confirmed', async (historyProfile, current, match) => {
+  reconnectIosAudio.mockImplementationOnce((onRejoin) => onRejoin({
+    entryId: queue[5]!.entryId, historyProfile, completed: [queue[3]!.track, queue[4]!.track],
+  }));
+  mount();
+  await vi.waitFor(() => expect(reconnectIosAudio).toHaveBeenCalledOnce());
+  const playing = { queue, index: 5, nowPlaying: queue[5]!.track, status: 'playing' };
+  subscribe.mock.calls[0]![0](playing, playing);
+  queryClient.setQueryData(extensionQueryKey, { info: { capabilities: ['yt.auth'] } });
+  expect(recordPlay).not.toHaveBeenCalled();
+  const signedIn = current !== 'anonymous';
+  queryClient.setQueryData(ytAuthQueryKey, {
+    browserSignedIn: signedIn, signedIn, connected: true, problem: null,
+    active: signedIn ? { id: '0:own', profileId: current } : null,
+  });
+  expect(recordPlay.mock.calls.map(([track]) => track.videoId)).toEqual(
+    match ? queue.slice(3, 6).map((entry) => entry.track.videoId) : [],
+  );
 });

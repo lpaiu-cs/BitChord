@@ -3,15 +3,51 @@ import UIKit
 
 /// WebKit may suspend the page while the app is playing. AVPlayer owns the
 /// stream, clock and controls throughout playback, including while buffering.
-/// The page owns the queue and resolves fresh URLs after a terminal failure.
+/// Each deck owns an ordered queue, an in-flight selection and at most one
+/// prepared successor. WebKit can reconnect without starting another stream.
 @MainActor
 final class NativeAudioPlayer {
-    /// One load, not one song. A new load always gets a new identifier, even
-    /// when refreshing the URL of the song already on the lock screen.
+    /// An explicit web selection creates a deck ID. The monotonic sequence
+    /// distinguishes native transitions within that deck, including repeats.
     @MainActor private final class Track {
         let id: String
-        let player: AVPlayer
-        let item: AVPlayerItem
+        var player = AVQueuePlayer()
+        var item: AVPlayerItem? { player.currentItem }
+        var queue: NativeQueue?
+        var entryId = ""
+        var sequence = 0
+        var reason = ""
+        var dropped: [String] = []
+        var appended: [NativeQueueEntry] = []
+        var played: [String] = []
+        var failures: Set<String> = []
+        var lookup: Task<Void, Never>?
+        var ahead: Preparation?
+        var radio: Task<Void, Never>?
+        var radioSeed: String?
+        var pendingEndRoute: Int?
+        var stall = BufferProgress()
+        var rescue: Task<Void, Never>?
+        var bufferedAhead: Double { item?.ahead(at: player.currentTime()) ?? 0 }
+        var loadedEnd: Double { item?.loadedTimeRanges.map { $0.timeRangeValue.end.seconds }.filter(\.isFinite).max() ?? 0 }
+
+        func resetBufferWatch() {
+            rescue?.cancel()
+            rescue = nil
+            stall = BufferProgress()
+        }
+
+        var historyProfile: String?
+        var errorWhilePlaying = false
+        var awaitingNetwork = false
+        var sourceError: NativeStreamError?
+        var errorMessage: String?
+        var hasAccount = false
+        var channelId: String?
+        var preferSigned = false
+        var format = "file"
+        var retries: [TimeInterval] = []
+        var resumedPausedState = false
         var observations: [NSKeyValueObservation] = []
         var notifications: [NSObjectProtocol] = []
         var clock: Any?
@@ -36,25 +72,40 @@ final class NativeAudioPlayer {
         // Keep the decision on the ended item for a page reattaching later.
         var stoppedForSleep = false
         var endedRouteRevision: Int?
-        var extendedWait = false
-
-        init(id: String, item: AVPlayerItem, position: Double, autoplay: Bool) {
+        init(id: String, position: Double, autoplay: Bool) {
             self.id = id
-            self.item = item
             self.position = position
             self.wantsPlay = autoplay
-            player = AVPlayer(playerItem: item)
+            // Check sleep, route and the latest edited order at the boundary.
+            // AVQueuePlayer can still prepare the following item while playing.
+            player.actionAtItemEnd = .pause
+        }
+
+        func unobserve() {
+            resetBufferWatch()
+            deadline?.invalidate()
+            observations.forEach { $0.invalidate() }
+            observations.removeAll()
+            notifications.forEach(NotificationCenter.default.removeObserver)
+            notifications.removeAll()
+            if let clock { player.removeTimeObserver(clock) }
+            clock = nil
+            seeking = false
+            seekSerial += 1
+            ready = false
         }
 
         var duration: Double {
-            let sec = item.duration.seconds
+            guard ready || lookup == nil else { return knownDuration }
+            let sec = item?.duration.seconds ?? 0
             // AVFoundation may report double the duration for a plain AAC file.
             guard sec.isFinite, sec > 0 else { return knownDuration }
             return knownDuration > 0 ? min(knownDuration, sec) : sec
         }
 
         var refusalStatus: Int? {
-            item.errorLog()?.events.reversed().map(\.errorStatusCode).first { [401, 403, 429].contains($0) }
+            if case let .refused(status) = sourceError { return status }
+            return item?.refusalStatus
         }
 
         func sample() {
@@ -64,6 +115,10 @@ final class NativeAudioPlayer {
         }
 
         deinit {
+            lookup?.cancel()
+            rescue?.cancel()
+            radio?.cancel()
+            ahead?.task.cancel()
             deadline?.invalidate()
             observations.forEach { $0.invalidate() }
             notifications.forEach(NotificationCenter.default.removeObserver)
@@ -72,9 +127,30 @@ final class NativeAudioPlayer {
         }
     }
 
+    typealias Resolver = @MainActor (String, Bool) async throws -> URL
+    typealias Radio = @MainActor (String, String?) async throws -> [[String: Any]]
+    private let radio: Radio?
+    private typealias Source = (media: NativeStreamSource, signed: Bool)
+
+    /// Retain the task even if the song ends before the request completes.
+    /// The next selection consumes its answer, including a refusal, exactly once.
+    private final class Preparation {
+        let entry: NativeQueueEntry
+        let task: Task<Source, Error>
+        var item: AVPlayerItem?
+        init(_ entry: NativeQueueEntry, task: Task<Source, Error>) {
+            self.entry = entry
+            self.task = task
+        }
+    }
+
+    private let resolver: NativeStreamResolver?
+    private let resolve: Resolver?
     private let hold: BackgroundHold
     private let emit: ([String: Any]) -> Void
     private let makeItem: (URL) -> AVPlayerItem
+    private var networkAvailable = true
+    private var metered = false
     private var active: Track?
     // Version switching prepares one paused deck while the first still plays.
     private var spare: Track?
@@ -91,10 +167,18 @@ final class NativeAudioPlayer {
     private var sleepAfterTrack = false
     private let center: NotificationCenter
     private var observers: [NSObjectProtocol] = []
-    private lazy var controls = NativeNowPlaying { [weak self] in self?.remote($0, $1) }
+    private lazy var controls = NativeNowPlaying { [weak self] in self?.remote($0, $1) ?? false }
 
     init(hold: BackgroundHold, center: NotificationCenter = .default, makeItem: @escaping (URL) -> AVPlayerItem = { AVPlayerItem(url: $0) },
+         resolve: Resolver? = nil, radio: Radio? = nil, resolver: NativeStreamResolver? = nil,
          emit: @escaping ([String: Any]) -> Void) {
+        self.resolve = resolve
+        self.resolver = resolver
+        if let resolver {
+            self.radio = { try await resolver.radio(videoId: $0, channelId: $1) }
+        } else {
+            self.radio = radio
+        }
         self.hold = hold
         self.makeItem = makeItem
         self.emit = emit
@@ -173,23 +257,29 @@ final class NativeAudioPlayer {
         }
     }
 
-    // A web process can go away independently of the app and AVPlayer.
-    // Only keep a song which actually started. A partially prepared second
-    // deck has no owner after the page disappears.
     func pageTerminated() {
-        guard let track = active, track.started, !track.videoId.isEmpty else { return resetDecks() }
+        guard let track = active, (track.started || track.queue != nil), !track.videoId.isEmpty else { return resetDecks() }
         spare = nil
+        if detachedID == nil { track.played.removeAll() }
         detachedID = track.id
-        controls.enableQueue(false)
+        trace("webDetached", track)
+        updateControls(track)
+        refillRadio(track)
     }
 
     func detachedAudio() -> [String: Any]? {
         expireSleepTimer()
         guard let track = active, track.id == detachedID else { return nil }
         track.sample()
-        return ["id": track.id, "videoId": track.videoId, "revision": track.revision,
-                "client": track.client, "signed": track.signed, "position": track.position,
-                "duration": track.duration, "paused": !track.wantsPlay]
+        var data = snapshot(track)
+        data["channelId"] = track.channelId
+        data["hasAccount"] = track.hasAccount
+        data["historyProfile"] = track.historyProfile
+        data["entries"] = track.queue?.entries.map(\.payload)
+        data["playedEntryIds"] = track.played
+        data["repeat"] = track.queue?.mode
+        data["autoplay"] = track.queue?.autoplay
+        return data
     }
 
     func reset() {
@@ -208,21 +298,15 @@ final class NativeAudioPlayer {
 
     func sync() {
         expireSleepTimer()
-        guard let track = active, track.ready || track.state == "error" else { return }
-        if track.state == "error" {
-            send(track, "error")
-            if !track.wantsPlay { send(track, "pause") }
-            return
-        }
-        if track.extendedWait && track.state == "waiting" {
-            // A suspended app can return before its timer or KVO callbacks.
-            // Hand a real stall to the page now that it can refresh the URL.
-            if track.player.timeControlStatus == .playing { updateState(track) }
-            else { fail(track) }
-            return
-        }
+        guard let track = active else { return }
         track.sample()
-        send(track, track.state)
+        if track.sequence > 0 || !track.appended.isEmpty { send(track, "transition") }
+        if track.ready && track.wantsPlay && track.state == "waiting" && track.player.timeControlStatus == .playing {
+            updateState(track)
+        } else {
+            send(track, track.state)
+        }
+        if track.state == "error" && !track.wantsPlay && !canResolve(track) { send(track, "pause") }
     }
 
     /// The unprivileged page bridge accepts only the same HTTPS media hosts
@@ -245,18 +329,26 @@ final class NativeAudioPlayer {
               !id.isEmpty, id.utf8.count <= 256 else { throw invalid }
         expireSleepTimer()
         if action == "load" {
-            guard let url = Self.mediaURL(params["url"] as? String) else { throw invalid }
+            let videoId = params["videoId"] as? String ?? ""
+            let url = Self.mediaURL(params["url"] as? String)
+            guard url != nil || (params["url"] == nil && NativeQueueEntry.validVideo(videoId) &&
+                (resolver != nil || resolve != nil)) else { throw invalid }
             let position = params["position"] as? Double ?? 0
             guard position.isFinite, position >= 0 else { throw invalid }
             // Headphones may have been removed between selecting the song
             // and receiving its URL, when there was no player to pause.
             let routeUnchanged = (params["routeRevision"] as? Int ?? routeGeneration) == routeGeneration
             let autoplay = routeUnchanged && params["autoplay"] as? Bool == true
-            let track = Track(id: id, item: makeItem(url), position: position, autoplay: autoplay)
+            let track = Track(id: id, position: position, autoplay: autoplay)
             if detachedID != nil { resetDecks() }
-            track.videoId = params["videoId"] as? String ?? ""
+            track.videoId = videoId
+            track.entryId = params["entryId"] as? String ?? ""
+            track.channelId = params["channelId"] as? String
+            track.hasAccount = params["hasAccount"] as? Bool == true
+            track.historyProfile = params["historyProfile"] as? String
             track.client = params["client"] as? String ?? ""
             track.signed = params["signed"] as? Bool ?? false
+            track.preferSigned = track.signed
             metadata(track, params)
             if active == nil || track.wantsPlay || active?.id == id {
                 active = track
@@ -266,19 +358,52 @@ final class NativeAudioPlayer {
             } else {
                 spare = track
             }
-            observe(track)
+            if let url {
+                track.format = url.absoluteString.contains("m3u8") ? "HLS AAC" : "file"
+                track.player.replaceCurrentItem(with: makeItem(url))
+                observe(track)
+            } else {
+                selectSource(track)
+            }
             return NSNull()
         }
         guard let track = active?.id == id ? active : spare, track.id == id else { return NSNull() }
+        if let sequence = params["sequence"] as? Int, sequence != track.sequence,
+           action != "stop", action != "attach" {
+            // Next and pause can be tapped before the transition event
+            // reaches the UI. Only a newer pause from that live page wins.
+            guard action == "pause", detachedID == nil, sequence == track.sequence - 1,
+                  params["revision"] is Int else { return NSNull() }
+        }
         if (action == "play" || action == "pause"), let revision = params["revision"] as? Int {
             guard revision > track.revision else { return NSNull() }
             track.revision = revision
         }
         switch action {
+        case "queue":
+            guard let queue = NativeQueue(params, videoId: track.videoId),
+                  track.entryId.isEmpty || queue.current.id == track.entryId else { return NSNull() }
+            track.entryId = queue.current.id
+            track.queue = queue
+            if track.state == "playing" { _ = track.queue?.consumePlayedUserEntries() }
+            if let last = track.appended.last, queue.entries.contains(where: { $0.id == last.id }) {
+                track.appended.removeAll()
+            }
+            if track.pendingEndRoute != nil && (!queue.allowRadio || queue.upcoming > 0) {
+                completePendingEnd(track)
+            } else {
+                updateControls(track)
+                prepareNext(track)
+                refillRadio(track)
+            }
+        case "next", "previous":
+            if track === active { remote(action, nil) }
         case "attach":
             if track === active, detachedID == id {
                 detachedID = nil
-                controls.enableQueue(true)
+                track.played.removeAll()
+                trace("webAttached", track)
+                updateControls(track)
                 sync()
             }
         case "metadata":
@@ -301,6 +426,17 @@ final class NativeAudioPlayer {
                 }
             }
             if track.state == "error" {
+                if track === active, canResolve(track), track.refusalStatus == nil,
+                   track.sourceError == nil || track.sourceError == .transient {
+                    track.wantsPlay = true
+                    track.retries.removeAll()
+                    selectSource(track)
+                    return NSNull()
+                }
+                if canResolve(track) {
+                    send(track, "error")
+                    return NSNull()
+                }
                 // Only change the intent for the replacement URL. Never
                 // restart a failed item or claim that audio has resumed.
                 if track === active {
@@ -316,7 +452,8 @@ final class NativeAudioPlayer {
             }
             interruptionID = nil
             track.wantsPlay = true
-            if track.state == "ended" { seek(track, 0) }
+            if track.awaitingNetwork { selectSource(track) }
+            else if track.state == "ended" { seek(track, 0) }
             else if track.ready && !track.seeking { play(track) }
         case "pause":
             pause(track)
@@ -339,19 +476,20 @@ final class NativeAudioPlayer {
     }
 
     private func metadata(_ track: Track, _ params: [String: Any]) {
-        if let title = params["title"] as? String { track.title = title }
-        if let artist = params["artist"] as? String { track.artist = artist }
+        if let title = params["title"] as? String, !title.isEmpty { track.title = title }
+        if let artist = params["artist"] as? String, !artist.isEmpty { track.artist = artist }
         if let artwork = params["artwork"] as? String { track.artwork = artwork }
         if let duration = params["duration"] as? Double, duration.isFinite, duration > 0 { track.knownDuration = duration }
     }
 
     private func observe(_ track: Track) {
+        guard let item = track.item else { return }
         track.observations = [
-            track.item.observe(\.status, options: [.initial, .new]) { [weak self, weak track] _, _ in
+            item.observe(\.status, options: [.initial, .new]) { [weak self, weak track, weak item] _, _ in
                 Task { @MainActor in
-                    guard let self, let track, track.state != "error" else { return }
-                    if track.item.status == .failed { self.fail(track) }
-                    else if track.item.status == .readyToPlay && !track.ready && !track.seeking {
+                    guard let self, let track, let item, track.item === item, track.state != "error" else { return }
+                    if item.status == .failed { self.fail(track) }
+                    else if item.status == .readyToPlay && !track.ready && !track.seeking {
                         if track.position > 0 { self.seek(track, track.position) }
                         else { self.prepared(track) }
                     }
@@ -364,11 +502,14 @@ final class NativeAudioPlayer {
                 }
             },
         ]
-        for name in [AVPlayerItem.didPlayToEndTimeNotification, AVPlayerItem.failedToPlayToEndTimeNotification] {
-            track.notifications.append(NotificationCenter.default.addObserver(forName: name, object: track.item, queue: .main) { [weak self, weak track] _ in
+        for name in [AVPlayerItem.didPlayToEndTimeNotification, AVPlayerItem.failedToPlayToEndTimeNotification,
+                     AVPlayerItem.playbackStalledNotification] {
+            track.notifications.append(NotificationCenter.default.addObserver(forName: name, object: item, queue: .main) { [weak self, weak track, weak item] _ in
                 guard let self, let track else { return }
                 MainActor.assumeIsolated {
-                    if name == AVPlayerItem.didPlayToEndTimeNotification { self.finish(track) }
+                    guard let item, track.item === item else { return }
+                    if name == AVPlayerItem.playbackStalledNotification { self.trace("stalled", track) }
+                    else if name == AVPlayerItem.didPlayToEndTimeNotification { self.finish(track) }
                     else { self.fail(track) }
                 }
             })
@@ -379,6 +520,7 @@ final class NativeAudioPlayer {
                 track.sample()
                 if track.knownDuration > 0, track.position > track.knownDuration + 5 { return self.finish(track) }
                 let left = track.duration - track.position
+                if track.ahead == nil && left > 0 && left <= 120 { self.prepareNext(track) }
                 if !track.heldAhead && left > 0 && left <= 12 {
                     track.heldAhead = true
                     self.hold.hold(seconds: 25)
@@ -420,7 +562,7 @@ final class NativeAudioPlayer {
     }
 
     private func updateState(_ track: Track) {
-        guard track === active, track.wantsPlay, track.ready, !track.seeking, track.state != "error" else { return }
+        guard track === active, track.wantsPlay, track.ready, !track.seeking, track.pendingEndRoute == nil, !track.awaitingNetwork, track.state != "error" else { return }
         let state = track.player.timeControlStatus == .playing ? "playing" : "waiting"
         guard track.state != state else {
             if state == "waiting", track.deadline?.isValid != true { watch(track) }
@@ -430,18 +572,32 @@ final class NativeAudioPlayer {
         track.sample()
         if state == "playing" {
             track.started = true
-            track.extendedWait = false
+            track.sourceError = nil
+            track.resetBufferWatch()
+            track.dropped += track.queue?.consumePlayedUserEntries() ?? []
+            track.failures.removeAll()
+            track.resumedPausedState = false
             hold.release()
             track.heldAhead = false
             track.deadline?.invalidate()
         } else {
             hold.hold(seconds: 25)
+            _ = track.stall.isStuck(position: track.position, loadedEnd: track.loadedEnd,
+                                    now: ProcessInfo.processInfo.systemUptime)
             watch(track)
         }
         send(track, state)
+        if state == "playing" {
+            prepareNext(track)
+            refillRadio(track)
+        }
     }
 
     private func pause(_ track: Track) {
+        if track.awaitingNetwork { track.deadline?.invalidate() }
+        track.pendingEndRoute = nil
+        track.resetBufferWatch()
+        track.errorWhilePlaying = false
         track.wantsPlay = false
         track.player.pause()
         if track === active {
@@ -460,8 +616,10 @@ final class NativeAudioPlayer {
     }
 
     private func seek(_ track: Track, _ seconds: Double) {
+        track.pendingEndRoute = nil
+        track.resetBufferWatch()
         track.position = track.duration > 0 ? min(seconds, track.duration) : seconds
-        guard track.item.status == .readyToPlay, track.state != "error" else { return }
+        guard track.lookup == nil, track.item?.status == .readyToPlay, track.state != "error" else { return }
         if track.state == "ended" {
             track.stoppedForSleep = false
             track.endedRouteRevision = nil
@@ -488,28 +646,41 @@ final class NativeAudioPlayer {
         }
     }
 
-    /// AVPlayer resumes a stalled HLS stream without JavaScript. Only a load,
-    /// seek or wait that never completes needs the page's bounded URL recovery.
-    private func watch(_ track: Track, extended: Bool = false) {
+    /// Never turn a buffering, recoverable HLS item into an explicit pause.
+    /// A failed item, an unfinished initial load or seek, and an unexpected
+    /// paused state need different treatment from AVPlayer's automatic wait.
+    private func watch(_ track: Track) {
         track.deadline?.invalidate()
-        track.extendedWait = extended
-        track.deadline = Timer.scheduledTimer(withTimeInterval: extended ? 24 : 12, repeats: false) { [weak self, weak track] _ in
+        track.deadline = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self, weak track] timer in
             MainActor.assumeIsolated {
-                guard let self, let track else { return }
-                // A queued timeout can be delivered before the KVO callback on wake.
-                if track.ready, !track.seeking, track.player.timeControlStatus == .playing {
-                    self.updateState(track)
-                    return
-                }
-                // The web process may be sleeping. Give a previously playing
-                // stream one extra interval to recover natively. Never renew
-                // the background task or defer an explicit refusal.
-                if !extended, track.started, track.wantsPlay, !track.seeking,
-                   UIApplication.shared.applicationState == .background,
-                   track.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-                   track.item.status == .readyToPlay, track.refusalStatus == nil {
-                    self.watch(track, extended: true)
-                    return
+                guard let self, let track, track.deadline === timer else { return }
+                track.deadline = nil
+                if track.ready, !track.seeking, track.wantsPlay, track.item?.status == .readyToPlay,
+                   track.refusalStatus == nil {
+                    switch track.player.timeControlStatus {
+                    case .playing:
+                        self.updateState(track)
+                        return
+                    case .waitingToPlayAtSpecifiedRate where track.started:
+                        track.sample()
+                        self.trace("buffering", track)
+                        let end = track.loadedEnd
+                        let now = ProcessInfo.processInfo.systemUptime
+                        if !track.stall.isStuck(position: track.position, loadedEnd: end, now: now) {
+                            if track.stall.isStuck(position: track.position, loadedEnd: end, now: now, after: 12) {
+                                self.prepareRecovery(track)
+                            }
+                            self.watch(track)
+                            return
+                        }
+                        // Only a full minute without new audio or clock
+                        // progress can force replacement of the old item.
+                    case .paused where !track.resumedPausedState:
+                        track.resumedPausedState = true
+                        self.play(track)
+                        return
+                    default: break
+                    }
                 }
                 self.fail(track)
             }
@@ -525,6 +696,28 @@ final class NativeAudioPlayer {
             routeGeneration += 1
         }
         track.sample()
+        if !track.stoppedForSleep {
+            if advance(track, reason: "ended") { return }
+            // A short song can end before the mix request completes.
+            // Keep this intent only for the current item and route.
+            if track.radio != nil, track.queue?.allowRadio == true {
+                guard track.pendingEndRoute == nil else { return }
+                track.pendingEndRoute = routeGeneration
+                track.state = "waiting"
+                hold.hold(seconds: 20)
+                track.deadline?.invalidate()
+                track.deadline = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self, weak track] timer in
+                    MainActor.assumeIsolated {
+                        guard let self, let track, track.deadline === timer else { return }
+                        track.radio?.cancel()
+                        track.radio = nil
+                        self.completePendingEnd(track)
+                    }
+                }
+                send(track, "waiting")
+                return
+            }
+        }
         track.wantsPlay = false
         track.player.pause()
         track.state = "ended"
@@ -533,24 +726,83 @@ final class NativeAudioPlayer {
         send(track, "ended")
     }
 
+    private func completePendingEnd(_ track: Track) {
+        guard let route = track.pendingEndRoute else { return }
+        track.pendingEndRoute = nil
+        track.deadline?.invalidate()
+        guard route == routeGeneration, track === active, track.wantsPlay else { return }
+        finish(track)
+    }
+
     private func fail(_ track: Track, message: String? = nil) {
         guard track.state != "error", track.state != "ended" else { return }
         track.sample()
-        track.state = "error"
+        trace("failed", track)
+        track.rescue?.cancel()
         track.deadline?.invalidate()
+        if message == nil, track.refusalStatus == nil, canResolve(track), track.wantsPlay,
+           track === active, track.sourceError == nil || track.sourceError == .transient {
+            if !networkAvailable, !track.awaitingNetwork {
+                track.awaitingNetwork = true
+                track.state = "waiting"
+                track.deadline = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self, weak track] timer in
+                    MainActor.assumeIsolated {
+                        guard let self, let track, track.deadline === timer, track.awaitingNetwork else { return }
+                        self.fail(track)
+                    }
+                }
+                send(track, "waiting")
+                return
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            track.retries.removeAll { now - $0 > 90 }
+            if networkAvailable, track.retries.count < 2 {
+                track.retries.append(now)
+                selectSource(track, delay: track.retries.count == 1 ? 0.4 : 1.5)
+                return
+            }
+        }
+        let noPage = detachedID == track.id || UIApplication.shared.applicationState == .background
+        if track.sourceError == .unavailable || (track.sourceError == .unsupportedFormat && noPage),
+           track.reason == "ended" || track.reason == "skip",
+           track.wantsPlay, track === active {
+            track.failures.insert(track.entryId)
+            if advance(track, reason: "skip") { return }
+        }
+        track.pendingEndRoute = nil
+        track.awaitingNetwork = false
+        track.errorWhilePlaying = track.wantsPlay
+        track.state = "error"
+        if canResolve(track) { track.wantsPlay = false }
+        track.errorMessage = message
         track.player.pause()
-        if track === active && track.wantsPlay { hold.hold(seconds: 25) }
-        send(track, "error", message: message)
+        if track === active { hold.release() }
+        send(track, "error")
     }
 
     private func publish(_ track: Track) {
         controls.update(id: track.id, title: track.title, artist: track.artist, artwork: track.artwork,
                         duration: track.duration, position: track.position, playing: track.state == "playing")
+        updateControls(track)
     }
 
-    private func send(_ track: Track, _ event: String, message: String? = nil) {
-        var data: [String: Any] = ["id": track.id, "event": event, "revision": track.revision, "position": track.position,
-                                   "duration": track.duration, "paused": !track.wantsPlay]
+    private func snapshot(_ track: Track) -> [String: Any] {
+        var data: [String: Any] = ["id": track.id, "revision": track.revision, "position": track.position,
+                                   "duration": track.duration, "paused": !track.wantsPlay, "videoId": track.videoId,
+                                   "entryId": track.entryId, "sequence": track.sequence, "client": track.client,
+                                   "signed": track.signed, "title": track.title, "artist": track.artist, "format": track.format]
+        data["artwork"] = track.artwork
+        return data
+    }
+
+    private func send(_ track: Track, _ event: String) {
+        var data = snapshot(track)
+        data["event"] = event
+        if event == "transition" {
+            data["reason"] = track.reason
+            data["dropped"] = track.dropped
+            if !track.appended.isEmpty { data["appended"] = track.appended.map(\.payload) }
+        }
         if event == "ended" {
             data["routeRevision"] = track.endedRouteRevision
             if track.stoppedForSleep { data["sleepAfterTrack"] = true }
@@ -561,24 +813,52 @@ final class NativeAudioPlayer {
         if event == "error" {
             let status = track.refusalStatus
             data["status"] = status
-            data["message"] = message ?? (status == nil ? "The audio stream stopped responding." : "The server declined this audio request.")
+            data["routeRevision"] = routeGeneration
+            if canResolve(track) { data["paused"] = !track.errorWhilePlaying }
+            data["terminal"] = canResolve(track)
+            data["verification"] = track.sourceError == .verification || track.sourceError == .botCheck
+            data["unsupportedFormat"] = track.sourceError == .unsupportedFormat
+            data["message"] = track.errorMessage ?? errorMessage(track)
         }
-        if track === active && event != "time" { publish(track) }
+        if track === active && event != "time" {
+            trace(event, track)
+            publish(track)
+        }
         emit(data)
     }
 
-    private func remote(_ action: String, _ position: Double?) {
-        guard let track = active else { return }
+    @discardableResult
+    func remote(_ action: String, _ position: Double?) -> Bool {
+        expireSleepTimer()
+        guard let track = active else { return false }
         if action == "next" || action == "previous" {
-            hold.hold(seconds: 25)
             track.sample()
+            trace(action, track)
+            if action == "previous" && (track.position > 10 || track.queue?.previous == nil) && track.queue != nil {
+                guard track.state != "error" else { return false }
+                seek(track, 0)
+                return true
+            }
+            if advance(track, reason: action) { return true }
+            guard detachedID == nil, track.queue == nil || track.queue?.hasContinuation == true ||
+                  track.queue?.autoplay == true else { return false }
+            hold.hold(seconds: 25)
             send(track, action)
-            return
+            return true
         }
         let operation = action == "toggle" ? (track.wantsPlay ? "pause" : "play") : action
+        if track.state == "error", operation != "pause",
+           operation != "play" || track.refusalStatus != nil || (track.sourceError != nil && track.sourceError != .transient) {
+            return false
+        }
         var params: [String: Any] = ["action": operation, "id": track.id]
         params["position"] = position
-        _ = try? handle(params)
+        do {
+            try handle(params)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func sessionChanged(_ note: Notification) {
@@ -590,14 +870,20 @@ final class NativeAudioPlayer {
         if note.name == AVAudioSession.routeChangeNotification,
            note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
             routeGeneration += 1
-            if let active { pause(active) }
+            if let active {
+                trace("unplug", active)
+                pause(active)
+            }
             return
         }
         guard let track = active else { return }
         switch note.name {
         case UIApplication.didEnterBackgroundNotification:
+            trace("background", track)
+            refillRadio(track)
             if track.wantsPlay && track.state == "waiting" { hold.hold(seconds: 25) }
         case AVAudioSession.interruptionNotification:
+            trace("interruption", track)
             if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
                 if track.wantsPlay {
                     pause(track)
@@ -614,19 +900,355 @@ final class NativeAudioPlayer {
             // AppDelegate restores .playback. Recreate the invalid audio objects
             // paused, at the saved place. A media reset requires a new Play.
             pause(track)
-            guard track.state != "error", let asset = track.item.asset as? AVURLAsset else { return }
-            let replacement = Track(id: track.id, item: makeItem(asset.url), position: track.position, autoplay: false)
-            replacement.videoId = track.videoId
-            replacement.client = track.client
-            replacement.signed = track.signed
-            replacement.revision = track.revision
-            replacement.title = track.title
-            replacement.artist = track.artist
-            replacement.artwork = track.artwork
-            replacement.knownDuration = track.knownDuration
-            active = replacement
-            observe(replacement)
+            guard track.state != "error", let asset = track.item?.asset as? AVURLAsset else { return }
+            discardAhead(track)
+            track.unobserve()
+            track.player = AVQueuePlayer(playerItem: makeItem(asset.url))
+            track.player.actionAtItemEnd = .pause
+            observe(track)
         default: break
         }
+    }
+}
+
+// MARK: - Native selection and preloading
+
+extension NativeAudioPlayer {
+    private func canResolve(_ track: Track) -> Bool {
+        (resolver != nil || resolve != nil) && NativeQueueEntry.validVideo(track.videoId)
+    }
+
+    /// Capture the account choice when starting a request. An explicit refusal
+    /// never causes a second lookup under a different identity.
+    private func request(_ videoId: String, for track: Track, delay: Double = 0) -> Task<Source, Error> {
+        let channel = track.channelId
+        let signed = track.preferSigned || (videoId == track.videoId && track.signed)
+        let hasAccount = track.hasAccount
+        return Task { [resolve, resolver] in
+            if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            try Task.checkCancellation()
+            if let resolve {
+                let url = try await resolve(videoId, signed)
+                return (NativeStreamSource(url: url, title: "", artist: "", artwork: nil, duration: 0), signed)
+            }
+            guard let resolver else { throw NativeStreamError.unavailable }
+            do {
+                let media = try await resolver.resolveSource(videoId: videoId, signed: signed, channelId: channel)
+                return (media, signed)
+            } catch NativeStreamError.ageRestricted where !signed && hasAccount && channel != nil {
+                let media = try await resolver.resolveSource(videoId: videoId, signed: true, channelId: channel)
+                return (media, true)
+            }
+        }
+    }
+
+    /// iOS can suspend app code during a long period of silence. While we
+    /// still have execution time, prepare a paused replacement without
+    /// touching the automatically recovering item. Only switch if audio at
+    /// the saved position is already available and the original is stuck.
+    private func prepareRecovery(_ track: Track) {
+        guard track === active, canResolve(track), networkAvailable, track.rescue == nil,
+              track.started, track.wantsPlay, track.ready, !track.seeking,
+              track.state == "waiting", track.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+              track.refusalStatus == nil, track.bufferedAhead < 0.5,
+              track.duration == 0 || track.duration - track.position > 2 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        track.retries.removeAll { now - $0 > 90 }
+        guard track.retries.count < 2 else { return }
+        track.retries.append(now)
+        trace("prepareRecovery", track)
+        let position = track.position
+        let source = request(track.videoId, for: track)
+        track.rescue = Task { [weak self, weak track, makeItem] in
+            let result = await withTaskCancellationHandler {
+                await source.result
+            } onCancel: { source.cancel() }
+            guard !Task.isCancelled else { return }
+            guard case .success(let resolved) = result else {
+                if case .failure(let error) = result, let refusal = error as? NativeStreamError, refusal != .transient {
+                    track?.sourceError = refusal
+                }
+                return
+            }
+            guard let url = Self.mediaURL(resolved.media.url.absoluteString) else { return }
+            let item = makeItem(url)
+            let candidate = AVQueuePlayer(playerItem: item)
+            candidate.actionAtItemEnd = .pause
+            let target = CMTime(seconds: position, preferredTimescale: 600)
+            var requestedSeek = false
+            for _ in 0..<40 {
+                do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+                guard !Task.isCancelled, let self, let track, self.active === track,
+                      track.wantsPlay, track.state == "waiting", !track.seeking, track.pendingEndRoute == nil,
+                      track.player.timeControlStatus == .waitingToPlayAtSpecifiedRate, track.refusalStatus == nil,
+                      track.bufferedAhead < 0.5, abs(track.player.currentTime().seconds - position) < 0.25,
+                      !resolved.signed || self.resolver?.permitsChannel(track.channelId) != false else { return }
+                if let status = item.refusalStatus {
+                    track.sourceError = .refused(status)
+                    return
+                }
+                guard item.status != .failed else { return }
+                guard item.status == .readyToPlay else { continue }
+                if !requestedSeek {
+                    requestedSeek = true
+                    candidate.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+                    continue
+                }
+                guard abs(candidate.currentTime().seconds - position) < 0.25, item.ahead(at: target) >= 1 else { continue }
+                self.expireSleepTimer()
+                guard track.wantsPlay else { return }
+                self.trace("switchRecovery", track)
+                self.discardAhead(track)
+                track.unobserve()
+                candidate.volume = track.player.volume
+                track.player.pause()
+                track.player = candidate
+                track.signed = resolved.signed
+                track.format = url.absoluteString.contains("m3u8") ? "HLS AAC" : "file"
+                self.observe(track)
+                return
+            }
+        }
+    }
+
+    func networkChanged(available: Bool, metered: Bool) {
+        let reconnected = !networkAvailable && available
+        networkAvailable = available
+        self.metered = metered
+        guard let track = active else { return }
+        discardAhead(track)
+        if reconnected && track.awaitingNetwork && track.wantsPlay {
+            selectSource(track)
+        } else if reconnected && track.state == "waiting" && !track.awaitingNetwork {
+            prepareRecovery(track)
+        } else {
+            prepareNext(track)
+        }
+    }
+
+    private func discardAhead(_ track: Track) {
+        guard let prepared = track.ahead else { return }
+        track.ahead = nil
+        prepared.task.cancel()
+        if let item = prepared.item, item !== track.item { track.player.remove(item) }
+    }
+
+    private func prepareNext(_ track: Track) {
+        guard track === active, canResolve(track), let queue = track.queue, track.ready,
+              track.state != "error", track.state != "ended",
+              let next = queue.next(automatic: true), next != queue.index else {
+            discardAhead(track)
+            return
+        }
+        let entry = queue.entries[next]
+        if track.ahead?.entry.id == entry.id && track.ahead?.entry.videoId == entry.videoId { return }
+        discardAhead(track)
+        // A multi-hour mix should not hold a signed URL until it expires.
+        // Prepare it closer to the handoff instead.
+        guard networkAvailable, !metered, track.duration - track.position <= 1800,
+              !track.failures.contains(entry.id) else { return }
+        let prepared = Preparation(entry, task: request(entry.videoId, for: track))
+        track.ahead = prepared
+        Task { [weak self, weak track] in
+            guard let source = try? await prepared.task.value,
+                  let self, let track, track.ahead === prepared, track === self.active,
+                  let current = track.item, let url = Self.mediaURL(source.media.url.absoluteString) else { return }
+            let item = self.makeItem(url)
+            if track.player.canInsert(item, after: current) {
+                track.player.insert(item, after: current)
+                prepared.item = item
+            }
+        }
+    }
+
+    private func selectSource(_ track: Track, prepared: Preparation? = nil, delay: Double = 0) {
+        track.awaitingNetwork = false
+        track.lookup?.cancel()
+        track.unobserve()
+        track.player.pause()
+        discardAhead(track)
+        if prepared?.item == nil { track.player.removeAllItems() }
+        track.state = "waiting"
+        track.pendingEndRoute = nil
+        track.resumedPausedState = false
+        track.errorMessage = nil
+        track.sourceError = nil
+        if track === active && track.wantsPlay { hold.hold(seconds: 25) }
+        if delay > 0 { send(track, "waiting") }
+        let pending = prepared?.task ?? request(track.videoId, for: track, delay: delay)
+        track.lookup = Task { [weak self, weak track] in
+            let result = await withTaskCancellationHandler {
+                await pending.result
+            } onCancel: {
+                pending.cancel()
+            }
+            guard !Task.isCancelled, let self, let track,
+                  track === self.active || track === self.spare else { return }
+            track.lookup = nil
+            self.expireSleepTimer()
+            switch result {
+            case .failure(let error):
+                track.sourceError = error as? NativeStreamError ?? .transient
+                self.fail(track)
+            case .success(let source):
+                if source.signed && self.resolver?.permitsChannel(track.channelId) == false {
+                    track.player.removeAllItems()
+                    track.sourceError = .verification
+                    return self.fail(track)
+                }
+                guard let url = Self.mediaURL(source.media.url.absoluteString) else {
+                    track.sourceError = .unavailable
+                    return self.fail(track)
+                }
+                track.signed = source.signed
+                track.client = "VISIONOS"
+                track.format = url.absoluteString.contains("m3u8") ? "HLS AAC" : "file"
+                if track.title.isEmpty || track.title == "BitChord" { track.title = source.media.title }
+                if track.artist.isEmpty { track.artist = source.media.artist }
+                if track.artwork == nil { track.artwork = source.media.artwork }
+                if source.media.duration > 0 { track.knownDuration = source.media.duration }
+                if let next = prepared?.item, track.player.items().contains(where: { $0 === next }) {
+                    if track.item !== next { track.player.advanceToNextItem() }
+                } else {
+                    track.player.replaceCurrentItem(with: self.makeItem(url))
+                }
+                self.observe(track)
+            }
+        }
+    }
+
+    @discardableResult
+    private func advance(_ track: Track, reason: String) -> Bool {
+        guard track === active, canResolve(track), var queue = track.queue else { return false }
+        let forward = reason != "previous"
+        let automatic = reason == "ended"
+        let next = forward ? queue.next(automatic: automatic) : queue.previous
+        guard let next, !track.failures.contains(queue.entries[next].id) else { return false }
+        if automatic && detachedID == track.id {
+            track.played.append(track.entryId)
+            if track.played.count > 100 { track.played.removeFirst() }
+        }
+        let replay = next == queue.index && automatic && queue.mode == "one"
+        if !replay {
+            track.dropped = queue.move(to: next, forward: forward)
+            track.queue = queue
+        } else {
+            track.dropped = []
+        }
+        track.pendingEndRoute = nil
+        track.sequence += 1
+        track.reason = replay ? "repeat" : reason
+        track.wantsPlay = true
+        track.stoppedForSleep = false
+        track.endedRouteRevision = nil
+        track.position = 0
+        track.lastClock = 0
+        track.heldAhead = false
+        track.retries.removeAll()
+        track.radio?.cancel()
+        track.radio = nil
+        track.radioSeed = nil
+        interruptionID = nil
+        if replay {
+            track.state = "waiting"
+            send(track, "transition")
+            seek(track, 0)
+            return true
+        }
+
+        let entry = queue.current
+        track.entryId = entry.id
+        track.videoId = entry.videoId
+        track.title = entry.title
+        track.artist = entry.artist
+        track.artwork = entry.artwork
+        track.knownDuration = entry.duration
+        track.started = false
+        track.signed = track.preferSigned
+        let prepared = track.ahead
+        let matched = prepared?.entry.id == entry.id && prepared?.entry.videoId == entry.videoId
+        if matched { track.ahead = nil }
+        selectSource(track, prepared: matched ? prepared : nil)
+        send(track, "transition")
+        return true
+    }
+
+    private func refillRadio(_ track: Track) {
+        guard let radio, track === active, track.state == "playing",
+              UIApplication.shared.applicationState == .background || detachedID == track.id,
+              let queue = track.queue, queue.allowRadio, queue.upcoming <= 2,
+              track.radioSeed != track.entryId, track.radio == nil else { return }
+        let videoId = track.videoId
+        track.radioSeed = track.entryId
+        let channel = track.hasAccount ? track.channelId : nil
+        track.radio = Task { [weak self, weak track] in
+            let rows = (try? await radio(videoId, channel)) ?? []
+            guard !Task.isCancelled, let self, let track, track === self.active else { return }
+            track.radio = nil
+            defer { self.completePendingEnd(track) }
+            guard track.queue?.allowRadio == true, (track.queue?.upcoming ?? 3) <= 2 else { return }
+            let extra = track.queue?.appendRadio(rows) ?? []
+            guard !extra.isEmpty else { return }
+            track.appended += extra
+            self.prepareNext(track)
+            self.updateControls(track)
+            if self.detachedID == nil { self.send(track, "transition") }
+        }
+    }
+
+    private func updateControls(_ track: Track) {
+        guard track === active else { return }
+        let next = track.queue?.next(automatic: false) != nil || (detachedID == nil &&
+            (track.queue == nil || track.queue?.autoplay == true || track.queue?.hasContinuation == true))
+        controls.enableQueue(next: next, previous: track.queue != nil || detachedID == nil)
+    }
+
+    private func errorMessage(_ track: Track) -> String {
+        if let status = track.refusalStatus {
+            return "YouTube declined the audio request (HTTP \(status)). Try again later."
+        }
+        switch track.sourceError {
+        case .verification: return "Check your YouTube sign-in and selected channel, then try again."
+        case .botCheck: return "YouTube asked for verification. Confirm you're not a bot in YouTube, then try again."
+        case .ageRestricted: return "This track is age-restricted. Check your YouTube account."
+        case .unavailable: return "This track is unavailable."
+        case .unsupportedFormat: return "No compatible audio format is available."
+        default: return "The audio stream stopped responding. Check your connection and try again."
+        }
+    }
+
+    private func trace(_ event: String, _ track: Track) {
+        PlaybackDiagnostics.shared.record(event, sequence: track.sequence, position: track.position,
+            buffered: track.bufferedAhead, rate: track.player.rate, reason: track.player.reasonForWaitingToPlay?.rawValue ?? "-",
+            error: (track.item?.error as NSError?)?.code ?? 0, status: track.refusalStatus ?? 0,
+            background: UIApplication.shared.applicationState == .background)
+    }
+}
+
+// Compare actual media progress, including newly buffered segments, instead
+// of assuming every slow HLS request is a failed playback session.
+struct BufferProgress {
+    private var lastProgress: TimeInterval?
+    private var playhead = 0.0
+    private var buffered = 0.0
+
+    mutating func isStuck(position: Double, loadedEnd: Double, now: TimeInterval, after seconds: TimeInterval = 60) -> Bool {
+        if lastProgress == nil || position > playhead + 0.1 || loadedEnd > buffered + 0.1 {
+            lastProgress = now
+            playhead = position
+            buffered = loadedEnd
+        }
+        return now - (lastProgress ?? now) >= seconds
+    }
+}
+
+private extension AVPlayerItem {
+    var refusalStatus: Int? {
+        errorLog()?.events.reversed().map(\.errorStatusCode).first { [401, 403, 429].contains($0) }
+    }
+
+    func ahead(at current: CMTime) -> Double {
+        let range = loadedTimeRanges.lazy.map(\.timeRangeValue).first { $0.containsTime(current) }
+        return range.map { max(0, $0.end.seconds - current.seconds) } ?? 0
     }
 }

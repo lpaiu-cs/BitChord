@@ -2,8 +2,10 @@ import { useEffect } from 'react';
 import { config } from '@/config';
 import { restoreIosSleepTimer } from '@/playback/sleepTimer';
 import { recordPlay } from '@/data/music/deviceHistory';
+import { confirmedYtIdentity } from '@/extension/useYtAuth';
+import { queryClient } from '@/lib/queryClient';
 import type { QueueEntry } from '@/playback/queue/timeline';
-import { getCanonicalOrder, getShownPlayhead, reconnectIosAudio, restoreLastPlayback, restoreQueue, usePlayer } from '@/state/player';
+import { getCanonicalOrder, getShownPlayhead, reconnectIosAudio, restoreLastPlayback, restoreQueue, usePlayer, type RejoinedHistory } from '@/state/player';
 
 /** The whole queue, written when it changes. */
 const QUEUE_KEY = 'bitchord:ios:queue';
@@ -122,7 +124,37 @@ export function useIosPlaybackSync(): void {
       }
     }
     finishMigration(restored);
-    void restoreIosSleepTimer().then(reconnectIosAudio).catch(() => { /* The saved queue still works without a live player. */ });
+    // Authentication can finish after the new document rejoins AVPlayer.
+    // Never attribute a detached session to a recycled channel selector or
+    // to the anonymous profile while the real account is still loading.
+    let disposed = false;
+    let stopWaiting: (() => void) | undefined;
+    let rejoined: RejoinedHistory | undefined;
+    const flush = () => {
+      if (!rejoined) return;
+      if (!rejoined.historyProfile) {
+        rejoined.completed.length = 0;
+        return;
+      }
+      const identity = confirmedYtIdentity();
+      if (!identity) {
+        stopWaiting ??= queryClient.getQueryCache().subscribe(flush);
+        return;
+      }
+      stopWaiting?.();
+      stopWaiting = undefined;
+      const tracks = rejoined.completed.splice(0);
+      if (identity === rejoined.historyProfile) tracks.forEach(recordPlay);
+    };
+    void restoreIosSleepTimer().then(() => {
+      if (disposed) return;
+      return reconnectIosAudio((session) => {
+        if (disposed) return;
+        rejoined = session;
+        savePlace();
+        flush();
+      });
+    }).catch(() => { /* The saved queue still works without a live player. */ });
 
     let queueTimer: ReturnType<typeof setTimeout> | undefined;
     let heardEntry: string | undefined;
@@ -132,10 +164,15 @@ export function useIosPlaybackSync(): void {
       const now = s.nowPlaying;
       if (s.status === 'playing' && entry && now?.videoId === entry.track.videoId && entry.entryId !== heardEntry && now.title) {
         heardEntry = entry.entryId;
-        recordPlay({
+        const track = {
           ...entry.track, title: now.title, thumbnail: now.artworkUrl, durationSec: now.durationSec || null,
           artists: entry.track.artists.length || !now.artist ? entry.track.artists : [{ name: now.artist, id: null }],
-        });
+        };
+        if (entry.entryId === rejoined?.entryId) {
+          rejoined.entryId = null;
+          rejoined.completed.push(track);
+          flush();
+        } else recordPlay(track);
       }
       if (s.queue !== prev.queue || s.index !== prev.index) {
         clearTimeout(queueTimer);
@@ -158,6 +195,8 @@ export function useIosPlaybackSync(): void {
     document.addEventListener('visibilitychange', onHidden);
     addEventListener('pagehide', saveAll);
     return () => {
+      disposed = true;
+      stopWaiting?.();
       unsubscribe();
       clearTimeout(queueTimer);
       clearInterval(placeTimer);

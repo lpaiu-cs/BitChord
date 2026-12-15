@@ -1,6 +1,6 @@
 import UIKit
 
-/// Gives the page a short chance to start the next song or replace a
+/// Gives the player a short chance to start the next song or replace a
 /// stalled stream. All requests in one playback gap share the same task.
 @MainActor
 final class BackgroundHold {

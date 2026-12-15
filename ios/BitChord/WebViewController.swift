@@ -26,7 +26,7 @@ final class WebViewController: UIViewController {
     let cookieJar = CookieJar()
     let store = KeyValueStore()
     let hold = BackgroundHold()
-    lazy var audioPlayer = NativeAudioPlayer(hold: hold) { [weak self] payload in
+    lazy var audioPlayer = NativeAudioPlayer(hold: hold, resolver: NativeStreamResolver(cookieJar: cookieJar, store: store)) { [weak self] payload in
         guard self?.reloadOnForeground == nil else { return }
         self?.emitToPage("audio.event", data: payload)
     }
@@ -108,7 +108,12 @@ final class WebViewController: UIViewController {
 
         cookieJar.onChange = { [weak self] in self?.emitToBridge("cookies.changed") }
         cookieJar.startObserving()
-        network.onChange = { [weak self] in self?.emitToPage("network.changed", data: self?.network.state) }
+        network.onChange = { [weak self] in
+            guard let self else { return }
+            self.audioPlayer.networkChanged(available: self.network.available,
+                                            metered: self.network.expensive || self.network.constrained)
+            self.emitToPage("network.changed", data: self.network.state)
+        }
         network.start()
         NotificationCenter.default.addObserver(self, selector: #selector(cameToForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
         // Also once active: a process that ended as the app was coming back missed the first.
