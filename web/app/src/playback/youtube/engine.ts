@@ -1250,12 +1250,15 @@ export class YouTubeEngine {
    * late failure here never stops the track that came after.
    */
   private async reloadPlainFile(videoId: string, resumeAt: number, wasPlaying: boolean, generation: number): Promise<void> {
+    // One route for the whole recovery. There may be no AVPlayer to pause
+    // if headphones are removed during the delay between two attempts.
+    const routeRevision = this.native ? audioBridge()?.audioRouteRevision?.().catch(() => -1) : undefined;
     let failure: unknown = null;
     for (const [attempt, pause] of PLAIN_FILE_RELOAD_PAUSES_MS.entries()) {
       if (pause) await sleep(pause);
       await untilOnline(ONLINE_WAIT_MS);
       if (generation !== this.generation) return;
-      const load = this.load(videoId, { startSec: resumeAt, autoplay: wasPlaying, recovering: true });
+      const load = this.load(videoId, { startSec: resumeAt, autoplay: wasPlaying, recovering: true, routeRevision });
       // The load's own number: anything after it is someone else's.
       generation = this.generation;
       try {

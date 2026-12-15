@@ -507,12 +507,13 @@ it('respects an explicit denial even for a prefetched response', async () => {
 });
 
 /** The iOS app ships this bridge. No WKWebView player or timer drives this clock. */
-function avPlayer() {
+function avPlayer(audioRouteRevision = vi.fn(async () => 7)) {
   const { fetch } = nativeAudio();
   const listeners = new Set<(e: object) => void>();
   const send = vi.fn(async (_params: Record<string, unknown>) => {});
   vi.stubGlobal('bitchordIOS', {
     audio: send,
+    audioRouteRevision,
     onAudio(listener: (e: object) => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -668,6 +669,32 @@ it('attaches a restarted page to the same AVPlayer and preserves control orderin
   expect(audio.paused).toBe(true);
   await audio.play();
   notify('pause', { ...source, revision: 5, paused: true });
+  expect(audio.paused).toBe(true);
+  await engine.stop();
+});
+
+it('keeps the same output route across automatic retries even when no player exists between them', async () => {
+  let route = 7;
+  const { engine, audio, notify, lastLoad } = avPlayer(vi.fn(async () => route));
+  const started = engine.load('routeloss01');
+  await vi.waitFor(() => expect(lastLoad()).toBeDefined());
+  notify('playing');
+  await started;
+  vi.useFakeTimers();
+  engine.onRecovered = vi.fn();
+  notify('error', { position: 62 });
+  await vi.advanceTimersByTimeAsync(50);
+  const firstRetry = lastLoad();
+  expect(firstRetry).toMatchObject({ position: 62, routeRevision: 7 });
+  notify('error', { position: 62 });
+  await vi.advanceTimersByTimeAsync(50);
+  route = 8; // Headphones are removed during backoff, without an active item to pause.
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(lastLoad()?.id).not.toBe(firstRetry?.id);
+  expect(lastLoad()).toMatchObject({ position: 62, routeRevision: 7 });
+  notify('ready', { position: 62, paused: true });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(engine.onRecovered).toHaveBeenCalledOnce();
   expect(audio.paused).toBe(true);
   await engine.stop();
 });
