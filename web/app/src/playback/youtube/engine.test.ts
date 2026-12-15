@@ -676,6 +676,8 @@ it('attaches a restarted page to the same AVPlayer and preserves control orderin
 it('keeps the same output route across automatic retries even when no player exists between them', async () => {
   let route = 7;
   const { engine, audio, notify, lastLoad } = avPlayer(vi.fn(async () => route));
+  const paused = vi.fn();
+  audio.addEventListener('pause', paused);
   const started = engine.load('routeloss01');
   await vi.waitFor(() => expect(lastLoad()).toBeDefined());
   notify('playing');
@@ -692,7 +694,9 @@ it('keeps the same output route across automatic retries even when no player exi
   await vi.advanceTimersByTimeAsync(1600);
   expect(lastLoad()?.id).not.toBe(firstRetry?.id);
   expect(lastLoad()).toMatchObject({ position: 62, routeRevision: 7 });
+  expect(paused).not.toHaveBeenCalled();
   notify('ready', { position: 62, paused: true });
+  expect(paused).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(1);
   expect(engine.onRecovered).toHaveBeenCalledOnce();
   expect(audio.paused).toBe(true);

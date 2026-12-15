@@ -199,11 +199,15 @@ export class NativeAudio {
     }
     if (name === 'time') return this.emit('timeupdate');
     if (name === 'ready') {
+      // iOS can veto autoplay if the route changed during lookup. The
+      // controls must show Play even when no player was around to pause.
+      const pausedOnLoad = !stale && !this.paused && e.paused;
       if (!stale) this.paused = e.paused;
       this.ready = true;
       this.seeking = false;
       this.emit('loadedmetadata');
       this.emit('durationchange');
+      if (pausedOnLoad) this.emit('pause');
     } else if (name === 'seeked') {
       this.seeking = false;
       this.emit('seeked');
