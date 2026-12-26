@@ -169,6 +169,22 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
   );
   const playing = usePlayer((s) => current && (s.status === 'playing' || s.status === 'buffering'));
   const togglePlay = usePlayer((s) => s.togglePlay);
+  // A mixed shelf can put a playlist in a song-sized row. Its artwork and
+  // title must open the collection instead of handing a browse ID to AVPlayer.
+  const href = hrefFor(item);
+  if (href) {
+    return (
+      <PrefetchLink to={href} className="flex h-[55px] items-center gap-3 pr-3.5">
+        <div className="w-10 shrink-0">
+          <Artwork src={item.thumbnail} displayWidth={40} radius="var(--radius-artwork-small)" />
+        </div>
+        <span className="min-w-0">
+          <span className="block truncate type-body">{item.title}</span>
+          <span className="block truncate type-callout text-secondary">{item.subtitle}</span>
+        </span>
+      </PrefetchLink>
+    );
+  }
   const play = onPlay ?? (() => playTrack(item));
   const onArtClick = () => (current ? togglePlay() : play());
   return (

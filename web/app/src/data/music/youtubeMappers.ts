@@ -1,4 +1,5 @@
 import type { Helpers, Misc, YTNodes } from 'youtubei.js/web';
+import { isPlaylistBrowseId } from './library';
 import type { ArtistRef, MusicItem, Suggestions, Track } from './types';
 
 // WEB sends both classic renderers and lockup view models, even for the
@@ -70,7 +71,7 @@ export function youtubeTrack(node: Node): Track | null {
     default:
       return null;
   }
-  if (!videoId || !title?.trim()) return null;
+  if (!videoId || isPlaylistBrowseId(videoId) || !title?.trim()) return null;
   return {
     videoId, title: title.trim(), artists, thumbnail, album: null,
     durationSec: durationSec && durationSec > 0 && Number.isFinite(durationSec) ? durationSec : null,

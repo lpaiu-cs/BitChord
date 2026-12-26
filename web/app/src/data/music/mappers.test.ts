@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { YTMusic } from 'youtubei.js';
-import { firstBrowseArtwork, mapAlbum, mapArtist, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions } from './mappers';
+import { firstBrowseArtwork, mapAlbum, mapArtist, mapBrowse, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions } from './mappers';
 import type { BrowsePage } from './types';
 
 // Real responses captured by web/scripts/capture-fixtures.mjs (prompt §0:
@@ -15,6 +15,17 @@ const response = (name: string) => ({ success: true, status_code: 200, data: fix
 const actions = { session: { context: { client: {} } } } as never;
 
 describe('home', () => {
+  it('routes a playlist browse ID mislabeled as a video to the playlist and preserves real VL-prefixed songs', () => {
+    const id = 'VLPL' + 'a'.repeat(32);
+    const tile = { type: 'MusicResponsiveListItem', item_type: 'video', id, title: 'Mixtape' };
+    const song = { ...tile, id: 'VLPL1234567', title: 'Song' };
+    const result = mapBrowse({ sections: [{ type: 'MusicShelf', contents: [tile, song] }] }, 'Collection');
+    expect(result.grid).toMatchObject([{ kind: 'playlist', id }]);
+    expect(result.tracks.map((t) => t.videoId)).toEqual([song.id]);
+    expect(mapShelves([{ type: 'MusicCarouselShelf', header: { title: 'Mix' },
+      contents: [{ ...tile, type: 'MusicTwoRowItem' }] }])[0]?.items[0]?.kind).toBe('playlist');
+  });
+
   it('maps every carousel into a titled shelf with items', () => {
     const shelves = mapHome(new YTMusic.HomeFeed(response('browse-home'), actions));
     expect(shelves.length).toBeGreaterThan(1);

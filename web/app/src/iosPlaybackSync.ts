@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { config } from '@/config';
 import { restoreIosSleepTimer } from '@/playback/sleepTimer';
 import { recordPlays, recordSustainedPlay } from '@/data/music/deviceHistory';
+import { isPlaylistBrowseId } from '@/data/music/library';
 import { confirmedYtIdentity, ytAuthQueryKey } from '@/extension/useYtAuth';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
@@ -51,6 +52,17 @@ function validQueue(value: unknown): SavedQueue | null {
   const saved = value as Partial<SavedQueue> | null;
   if (!saved || !Array.isArray(saved.queue) || !Number.isInteger(saved.index)) return null;
   if (!saved.queue[saved.index!]?.track?.videoId) return null;
+  // Older releases could save a playlist tile as a song. Keep all real
+  // occurrences in order. If the selection was a tile, resume paused on
+  // the next track, or the previous one when the tile was last.
+  const tiles = new Set(saved.queue.filter((row) => isPlaylistBrowseId(row?.track?.videoId ?? '')).map((row) => row.entryId));
+  if (tiles.size) {
+    const queue = saved.queue.filter((row) => !tiles.has(row?.entryId));
+    if (!queue.length) return null;
+    const before = saved.queue.slice(0, saved.index).filter((row) => !tiles.has(row?.entryId)).length;
+    const canonical = Array.isArray(saved.canonical) ? saved.canonical.filter(([id]) => !tiles.has(id)) : null;
+    return { queue, index: Math.min(before, queue.length - 1), canonical };
+  }
   return { queue: saved.queue, index: saved.index!, canonical: Array.isArray(saved.canonical) ? saved.canonical : null };
 }
 

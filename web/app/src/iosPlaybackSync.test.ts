@@ -71,6 +71,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('recovers the selected song and shuffle order after a playlist tile was saved as a track', () => {
+  const tile = { ...queue[0]!, track: { ...queue[0]!.track, videoId: 'VLPL' + 'a'.repeat(32) } };
+  const rows = [tile, queue[1], queue[2]];
+  localStorage.setItem(QUEUE, JSON.stringify({ queue: rows, index: 0, canonical: [['e2', 0], ['e0', 1], ['e1', 2]] }));
+  localStorage.setItem(PLACE, JSON.stringify({ entryId: 'e0', positionSec: 91 }));
+  mount();
+  expect(restoreLastPlayback).toHaveBeenCalledWith(expect.objectContaining({ track: queue[1]!.track, positionSec: 0 }));
+  expect(restoreQueue).toHaveBeenCalledWith(rows.slice(1), 0, [['e2', 0], ['e1', 2]]);
+});
+
 it('records only a playing entry and does not count a resume or a prefetched queue update again', () => {
   queryClient.setQueryData(extensionQueryKey, { info: { capabilities: ['yt.auth'] } });
   queryClient.setQueryData(ytAuthQueryKey, { signedIn: false, browserSignedIn: false });

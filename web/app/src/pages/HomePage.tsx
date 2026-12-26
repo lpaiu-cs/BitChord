@@ -5,7 +5,7 @@ import { Shelves, TrackShelf } from '@/components/music/ShelfView';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { useAccountHome, useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import { config } from '@/config';
-import { useYtAuth } from '@/extension/useYtAuth';
+import { useRefreshYtAuth, useYtAuth } from '@/extension/useYtAuth';
 import { isYouTubeAccessDenied } from '@/playback/youtube/access';
 import { useDeviceHistory } from '@/data/music/deviceHistory';
 import { discoveryArtists, discoverTracks, listeningProfile } from '@/data/music/recommendations';
@@ -39,9 +39,16 @@ export default function HomePage() {
 
 function IOSHome() {
   const auth = useYtAuth();
+  const refresh = useRefreshYtAuth();
+  // A temporarily unconfirmed channel is not a guest. Don't start public
+  // searches or reveal a previous profile during a focus recheck.
+  if (auth.state === 'checking' || (auth.state === 'ready' && auth.refreshing)) return <HomeSkeleton />;
   if (auth.state === 'ready' && auth.signedSession !== null) {
     const channel = auth.confirmedIdentity ?? 'session:' + auth.signedSession;
     return <AccountHome key={channel} channel={channel} />;
+  }
+  if (auth.state === 'ready' && (auth.failed || auth.auth.problem || auth.auth.signedIn)) {
+    return <DeviceHome localOnly retry={() => refresh.mutate()} />;
   }
   return <DeviceHome />;
 }
@@ -205,6 +212,12 @@ function FeedShelves({ home, hideRecent = false, busy = false }: {
     .filter((shelf) => !hideRecent || shelf.title.trim().toLowerCase() !== RECENT_TITLE.toLowerCase());
   return (
     <>
+      {home.isRefetchError && (
+        <div className="mx-(--body-gutter) mt-3 flex items-center justify-between gap-3 type-callout text-secondary">
+          <span>Couldn’t refresh Home.</span>
+          <button className="min-h-11 type-callout-emphasized text-key" onClick={() => void home.refetch()}>Retry refresh</button>
+        </div>
+      )}
       <Shelves shelves={shelves} />
       <div ref={sentinel} />
       {home.isFetchingNextPage && <ShelfSkeleton kind="square" />}

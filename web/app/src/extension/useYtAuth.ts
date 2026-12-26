@@ -113,7 +113,8 @@ export async function ensureYtAuth(): Promise<YtAuthState> {
 export type YtAuthStatus =
   | { state: 'checking' }
   | { state: 'unavailable' }
-  | { state: 'ready'; auth: YtAuthState; confirmedIdentity: string | null; signedSession: number | null };
+  | { state: 'ready'; auth: YtAuthState; confirmedIdentity: string | null; signedSession: number | null;
+      refreshing: boolean; failed: boolean };
 
 export function useYtAuth(): YtAuthStatus {
   const extension = useExtension();
@@ -143,7 +144,8 @@ export function useYtAuth(): YtAuthStatus {
   // omitted the stable identity needed for persistent device history.
   const signedSession = query.isSuccess && query.fetchStatus === 'idle' && auth.signedIn && auth.active && !auth.problem
     ? query.dataUpdatedAt : null;
-  return { state: 'ready', auth, confirmedIdentity: confirmedIdentity(query), signedSession };
+  return { state: 'ready', auth, confirmedIdentity: confirmedIdentity(query), signedSession,
+    refreshing: query.fetchStatus !== 'idle', failed: query.isError };
 }
 
 /** Switches the channel requests act as. */

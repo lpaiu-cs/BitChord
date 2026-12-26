@@ -114,6 +114,59 @@ it('can use Music without a device history or persistent channel identifier', as
   expect(searchYouTubeVideos).not.toHaveBeenCalled();
 });
 
+it('opens a playlist embedded in a track shelf without queuing its browse ID', async () => {
+  login('listener');
+  const response = feed('Mixed shelf');
+  const item = response.data[0]!.items[1]!;
+  item.kind = 'playlist';
+  item.id = 'VLPL' + 'a'.repeat(32);
+  vi.mocked(fetchAccountHome).mockResolvedValue(response);
+  await render();
+  await settle(() => section('Mixed shelf'));
+  const link = section('Mixed shelf')!.querySelector('a');
+  expect(link?.getAttribute('href')).toBe('/playlist/' + item.id);
+  expect(link?.textContent).toContain('Pick 4');
+  expect(button('Pick 4')).toBeUndefined();
+  expect(button('Pick 7')).toBeDefined();
+});
+
+it('offers a manual refresh without losing cached shelves when a background refresh fails', async () => {
+  login('listener');
+  vi.mocked(fetchAccountHome).mockResolvedValueOnce(feed('Existing'))
+    .mockRejectedValueOnce(new Error('HTTP 403')).mockResolvedValueOnce(feed('Updated'));
+  await render();
+  await settle(() => section('Existing'));
+  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['ios-account-home'] }); });
+  await settle(() => button('Retry refresh'));
+  expect(section('Existing')).not.toBeNull();
+  await act(async () => button('Retry refresh')!.click());
+  await settle(() => section('Updated'));
+  expect(searchYouTubeVideos).not.toHaveBeenCalled();
+  expect(fetchAccountHome).toHaveBeenCalledTimes(3);
+});
+
+it('keeps public searches disabled throughout a slow auth recheck after a refusal', async () => {
+  login('listener');
+  vi.mocked(fetchAccountHome).mockRejectedValue(new Error('HTTP 403'));
+  await render();
+  await settle(() => button('Retry YouTube Music'));
+  const state = queryClient.getQueryData(ytAuthQueryKey);
+  let finish!: () => void;
+  let pending!: Promise<unknown>;
+  act(() => {
+    pending = queryClient.fetchQuery({
+      queryKey: ytAuthQueryKey, staleTime: 0, queryFn: () => new Promise((resolve) => { finish = () => resolve(state); }),
+    });
+  });
+  await settle(() => !button('Retry YouTube Music'));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
+  expect(fetchHome).not.toHaveBeenCalled();
+  expect(searchYouTubeVideos).not.toHaveBeenCalled();
+  await act(async () => { finish(); await pending; });
+  await settle(() => button('Retry YouTube Music'));
+  expect(fetchAccountHome).toHaveBeenCalledOnce();
+});
+
 it('postpones Music until the song loads, then uses it even with device history paused', async () => {
   login('listener');
   recordPlay(song(1, 'Local'), 4);
