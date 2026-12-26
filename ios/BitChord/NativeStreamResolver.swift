@@ -114,27 +114,35 @@ final class NativeStreamResolver {
         return currentIdentity == identity && permitsChannel(identity.channel)
     }
 
-    func validate(_ identity: Identity?) async -> Bool {
-        guard isCurrent(identity) else { return false }
+    func validate(_ identity: Identity?) async throws {
+        _ = try await verifiedCookies(for: identity)
+    }
+
+    private func verifiedCookies(for identity: Identity?) async throws -> [HTTPCookie] {
+        try Task.checkCancellation()
+        guard isCurrent(identity) else { throw NativeStreamError.verification }
         // A prepared song may outlive the web process. A missing cookie
         // callback must neither grant access nor stall Play indefinitely.
-        let cookies: [HTTPCookie]? = await withCheckedContinuation { continuation in
-            var pending: CheckedContinuation<[HTTPCookie]?, Never>? = continuation
-            let timer = Task {
-                do { try await Task.sleep(nanoseconds: min(timeout, 3_000_000_000)) } catch { return }
-                pending?.resume(returning: nil)
-                pending = nil
-            }
-            Task { [readCookies] in
-                let cookies = await readCookies()
-                timer.cancel()
-                pending?.resume(returning: cookies)
-                pending = nil
-            }
+        let (answers, continuation) = AsyncStream<[HTTPCookie]>.makeStream()
+        let reader = Task { [readCookies] in
+            guard !Task.isCancelled else { return }
+            let cookies = await readCookies()
+            continuation.yield(cookies)
+            continuation.finish()
         }
-        guard let cookies, !Task.isCancelled, isCurrent(identity) else { return false }
+        let timer = Task {
+            do { try await Task.sleep(nanoseconds: min(timeout, 3_000_000_000)) } catch { return }
+            continuation.finish()
+        }
+        defer { reader.cancel(); timer.cancel(); continuation.finish() }
+        var iterator = answers.makeAsyncIterator()
+        let cookies = await iterator.next()
+        try Task.checkCancellation()
+        guard isCurrent(identity) else { throw NativeStreamError.verification }
+        guard let cookies else { throw NativeStreamError.transient }
         observe(cookies)
-        return isCurrent(identity)
+        guard isCurrent(identity) else { throw NativeStreamError.verification }
+        return cookies
     }
 
     private struct Key: Hashable {
@@ -173,9 +181,7 @@ final class NativeStreamResolver {
                         let source = try await resolve(key)
                         // The last cookie read can stall if WebKit is being
                         // restarted. Keep it inside the shared lookup deadline.
-                        if let identity = key.identity, !(await validate(identity)) {
-                            throw NativeStreamError.verification
-                        }
+                        if let identity = key.identity { try await validate(identity) }
                         finish(key, lookup, .success(source))
                     } catch {
                         finish(key, lookup, .failure(error))
@@ -391,8 +397,7 @@ final class NativeStreamResolver {
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         if let identity {
             // Validate the exact cookie snapshot used to build this request.
-            let cookies = await readCookies()
-            observe(cookies)
+            let cookies = try await verifiedCookies(for: identity)
             try Task.checkCancellation()
             guard isCurrent(identity) else { throw NativeStreamError.verification }
             try Self.authorize(&request, channel: identity.channel,
@@ -400,7 +405,7 @@ final class NativeStreamResolver {
         }
         let (data, response) = try await load(request, step: player ? .player : .radio)
         if let identity {
-            guard await validate(identity) else { throw NativeStreamError.verification }
+            try await validate(identity)
             try Task.checkCancellation()
             await cookieJar.keep(from: response, for: url)
             try Task.checkCancellation()

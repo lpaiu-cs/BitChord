@@ -1295,7 +1295,7 @@ extension NativeAudioPlayer {
         if delay > 0 { send(track, "waiting") }
         let pending = prepared?.task ?? request(for: track, delay: delay)
         track.lookup = Task { [weak self, weak track] in
-            let result = await withTaskCancellationHandler {
+            var result = await withTaskCancellationHandler {
                 await pending.result
             } onCancel: {
                 pending.cancel()
@@ -1303,9 +1303,17 @@ extension NativeAudioPlayer {
             guard !Task.isCancelled, let self, let track else { return }
             // A prepared URL can be minutes old. Re-check the live jar
             // even when WebKit never reported that the user switched.
-            var permitted = true
             if case .success(let source) = result, source.signed, let resolver = self.resolver {
-                permitted = await resolver.validate(track.identity)
+                do {
+                    try await resolver.validate(track.identity)
+                } catch {
+                    guard !Task.isCancelled, track === self.active || track === self.spare else { return }
+                    // Never start the unchecked item. A retry after a slow
+                    // cookie read must remain bound to this signed selection.
+                    track.player.removeAllItems()
+                    track.signed = true
+                    result = .failure(error)
+                }
             }
             guard !Task.isCancelled, track === self.active || track === self.spare else { return }
             track.lookup = nil
@@ -1316,11 +1324,6 @@ extension NativeAudioPlayer {
                 self.trace(track.sourceError == .transient ? "lookupFailed" : "lookupRejected", track)
                 self.fail(track)
             case .success(let source):
-                if !permitted {
-                    track.player.removeAllItems()
-                    track.sourceError = .verification
-                    return self.fail(track)
-                }
                 guard let url = Self.mediaURL(source.media.url.absoluteString) else {
                     track.sourceError = .unavailable
                     return self.fail(track)

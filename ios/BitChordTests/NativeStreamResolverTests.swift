@@ -86,8 +86,7 @@ final class NativeStreamResolverTests: XCTestCase {
         let first = try XCTUnwrap(subject.identity(channel: slot, profile: firstProfile))
         jar.append(try cookie("SIDCC", "rotating"))
         jar.reverse()
-        let same = await subject.validate(first)
-        XCTAssertTrue(same)
+        try await subject.validate(first)
         _ = try await subject.resolveSource(videoId: video, signed: true, identity: first)
         XCTAssertEqual(sent, 1)
 
@@ -142,14 +141,63 @@ final class NativeStreamResolverTests: XCTestCase {
         XCTAssertTrue(confirmed)
         let identity = try XCTUnwrap(subject.currentIdentity)
         stall = true
-        let allowed = await subject.validate(identity)
-        XCTAssertFalse(allowed)
+        do {
+            try await subject.validate(identity)
+            XCTFail("Accepted an unchecked item")
+        } catch { XCTAssertEqual(error as? NativeStreamError, .transient) }
         stall = false
-        let recovered = await subject.validate(identity)
-        XCTAssertTrue(recovered)
+        try await subject.validate(identity)
         // A late answer from the stalled read must not replace a new one.
         try XCTUnwrap(delayed).resume(returning: [])
         await Task.yield()
+        XCTAssertTrue(subject.isCurrent(identity))
+        delayed = nil
+        stall = true
+        let cancelled = Task { try await subject.validate(identity) }
+        await Task.yield()
+        cancelled.cancel()
+        do {
+            try await cancelled.value
+            XCTFail("Used a cancelled cookie check")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        delayed?.resume(returning: [])
+        XCTAssertTrue(subject.isCurrent(identity))
+    }
+
+    func testSlowCookieBeforeRequestNeverSendsOrInvalidatesTheSignedSelection() async throws {
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: "SAPISID", .value: "fixture", .domain: ".youtube.com", .path: "/"
+        ]))
+        var stall = false
+        var sent = 0
+        let subject = NativeStreamResolver(cookieJar: CookieJar(), timeout: 100_000_000, cookies: {
+            if stall {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                return []
+            }
+            return [cookie]
+        }) { request in
+            let url = try XCTUnwrap(request.url)
+            let ok = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            if url.path == "/sw.js_data" { return (try Self.session(), ok) }
+            sent += 1
+            XCTAssertNotNil(request.value(forHTTPHeaderField: "Authorization"))
+            return (Data("{}".utf8), ok)
+        }
+        let token = await subject.sessionToken()
+        let confirmed = await subject.confirm(session: try XCTUnwrap(token), channel: "0:own",
+                                              profile: String(repeating: "c", count: 64))
+        XCTAssertTrue(confirmed)
+        let identity = try XCTUnwrap(subject.currentIdentity)
+        stall = true
+        do {
+            _ = try await subject.youtube(player: true, body: [:], identity: identity)
+            XCTFail("Sent without a verified cookie snapshot")
+        } catch { XCTAssertEqual(error as? NativeStreamError, .transient) }
+        XCTAssertEqual(sent, 0)
+        stall = false
+        _ = try await subject.youtube(player: true, body: [:], identity: identity)
+        XCTAssertEqual(sent, 1)
         XCTAssertTrue(subject.isCurrent(identity))
     }
 

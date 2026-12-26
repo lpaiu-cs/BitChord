@@ -1078,6 +1078,50 @@ final class NativeQueueTests: XCTestCase {
         }
     }
 
+    func testSignedLookupRetriesASlowCookieReadWithoutUsingTheUncheckedItem() async throws {
+        let fixture = try Fixture()
+        let gate = Gate()
+        let profile = String(repeating: "a", count: 64)
+        let jar = [try XCTUnwrap(HTTPCookie(properties: [
+            .name: "SAPISID", .value: "fixture-only", .domain: ".youtube.com", .path: "/"
+        ]))]
+        var stallAfterResponse = false
+        let resolver = NativeStreamResolver(cookieJar: CookieJar(), cookies: {
+            if stallAfterResponse {
+                stallAfterResponse = false
+                await gate.wait()
+            }
+            return jar
+        }, fetch: { request in
+            let url = try XCTUnwrap(request.url)
+            let ok = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            if url.path == "/sw.js_data" { return (try NativeStreamResolverTests.session(), ok) }
+            fixture.signatures.append(request.value(forHTTPHeaderField: "Authorization") != nil)
+            stallAfterResponse = fixture.signatures.count == 1
+            let file = ["url": "https://rr1.googlevideo.com/file", "mimeType": "audio/mp4; codecs=mp4a"]
+            let content: [String: Any] = ["playabilityStatus": ["status": "OK"], "streamingData": ["adaptiveFormats": [file]]]
+            return (try JSONSerialization.data(withJSONObject: content), ok)
+        })
+        let session = await resolver.sessionToken()
+        let confirmed = await resolver.confirm(session: try XCTUnwrap(session), channel: "0:own", profile: profile)
+        XCTAssertTrue(confirmed)
+        let player = NativeAudioPlayer(hold: fixture.hold, center: fixture.center, makeItem: { _ in
+            let item = AVPlayerItem(url: fixture.audio)
+            fixture.items.append(item)
+            return item
+        }, resolver: resolver) { fixture.events.append($0) }
+        defer { gate.release(); player.reset() }
+        try player.handle(["action": "load", "id": "session", "entryId": first.id, "videoId": first.video,
+                           "autoplay": true, "signed": true, "hasAccount": true, "channelId": "0:own",
+                           "playbackProfile": profile])
+        try await fixture.waitFor { gate.pending }
+        XCTAssertTrue(fixture.items.isEmpty)
+        try await fixture.playing(first, sequence: 0)
+        XCTAssertEqual(fixture.signatures, [true, true])
+        XCTAssertEqual(fixture.items.count, 1)
+        XCTAssertFalse(fixture.events.contains { $0["event"] as? String == "error" })
+    }
+
     func testSignOutAfterSingleSignedRetryStillAllowsNextPublicSong() async throws {
         let profile = String(repeating: "a", count: 64)
         let channel = "0:own"
