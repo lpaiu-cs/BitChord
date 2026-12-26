@@ -29,14 +29,17 @@ export class NativePlaybackError extends Error {
 
 interface AudioEvent extends Partial<NativeSelection> {
   id: string;
-  event: 'ready' | 'playing' | 'pause' | 'waiting' | 'time' | 'seeked' | 'ended' | 'error' | 'next' | 'previous' | 'resume' | 'restart' | 'transition';
+  event: 'ready' | 'playing' | 'pause' | 'waiting' | 'time' | 'seeked' | 'ended' | 'error' | 'next' | 'previous' | 'resume' | 'restart' | 'transition' | 'radioDenied';
   position: number;
   duration: number;
   paused: boolean;
   revision: number;
   sequence?: number;
   terminal?: boolean;
+  radioDenied?: boolean;
+  radioRevision?: number;
   verification?: boolean;
+  accessDenied?: boolean;
   unsupportedFormat?: boolean;
   status?: number;
   message?: string;
@@ -71,6 +74,7 @@ export class NativeAudio {
   private sequence = 0;
   private routeRevision?: number;
   onRestart?: () => void;
+  onRadioDenied?: (revision: number) => void;
   metadataFromPlayer?: NativeMetadata;
   onTransition?: (selection: NativeSelection) => void;
   onQueueUpdate?: (selection: NativeSelection) => void;
@@ -316,6 +320,9 @@ export class NativeAudio {
     // A terminal media failure must not disable the listener's controls
     // while a replacement URL is being obtained.
     const name = e.event;
+    // The denial belongs to this native queue, even if it crossed an advance.
+    if (e.radioDenied) this.onRadioDenied?.(e.radioRevision ?? 0);
+    if (name === 'radioDenied') return;
     if (e.routeRevision !== undefined) this.routeRevision = Math.max(this.routeRevision ?? 0, e.routeRevision);
     if (this.ownsQueue && e.sequence !== undefined) {
       if (e.sequence < this.sequence) return;
@@ -376,15 +383,16 @@ export class NativeAudio {
       return this.emit('waiting');
     }
     if (name === 'error') {
-      const fallback = e.unsupportedFormat && !e.verification && e.status == null;
       if (!stale) this.paused = e.paused;
-      if (this.ownsQueue || e.terminal) {
-        const message = e.status ? 'YouTube declined the audio request (HTTP ' + e.status + '). Try again later.' :
-          e.message || 'The iOS audio stream stopped. Try again.';
-        return this.fail(new NativePlaybackError(message, e.verification, fallback, e.routeRevision));
+      const message = e.status ? 'YouTube declined the audio request (HTTP ' + e.status + '). Try again later.' :
+        e.message || 'The iOS audio stream stopped. Try again.';
+      // Only a verification challenge can authorize a signed manual retry.
+      if (!e.verification && (e.accessDenied || [401, 403, 429].includes(e.status ?? 0))) {
+        return this.fail(new MediaAccessError(message));
       }
-      if ([401, 403, 429].includes(e.status ?? 0)) {
-        return this.fail(new MediaAccessError('YouTube declined the audio request (HTTP ' + e.status + '). Try again later.'));
+      if (this.ownsQueue || e.terminal) {
+        const fallback = e.unsupportedFormat && !e.verification && e.status == null;
+        return this.fail(new NativePlaybackError(message, e.verification, fallback, e.routeRevision));
       }
       return this.fail(new Error(e.message || 'The iOS audio stream stopped.'));
     }

@@ -6,6 +6,7 @@ import { extensionQueryKey } from '@/extension/useExtension';
 import { ensureYtAuth } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import { getAudio, onTrackEnded, usePlayer } from '@/state/player';
+import { isYouTubeAccessDenied, YouTubeAccessError } from './youtube/access';
 import { getSignedInnertube } from './youtube/innertube';
 import { trackLog } from './trackLog';
 
@@ -46,8 +47,12 @@ interface Tracking {
   atrAfterSec: number;
 }
 
-interface Session {
+interface Play {
   videoId: string;
+  refused?: boolean;
+}
+
+interface Session extends Play {
   cpn: string;
   tracking: Tracking;
   /** Seconds already reported, and the most a report in flight will cover. */
@@ -87,6 +92,9 @@ async function fetchTracking(videoId: string): Promise<Tracking | null> {
     client: 'YTMUSIC',
   });
   const data = response.data as Raw;
+  if (isYouTubeAccessDenied(response) || isYouTubeAccessDenied(data)) {
+    throw new YouTubeAccessError('YouTube declined history tracking');
+  }
   const tracking = data.playbackTracking as Raw | undefined;
   const playback = tracking && baseUrl(tracking, 'videostatsPlaybackUrl');
   if (!tracking || !playback) {
@@ -125,10 +133,12 @@ async function statsUrl(base: string, cpn: string, extra: Record<string, string>
   return url.toString();
 }
 
-async function ping(url: string): Promise<number> {
+async function ping(target: Play, url: string, final = false): Promise<number | undefined> {
   const bridge = getBridge();
   if (!bridge) throw new Error('no extension');
   const yt = await getSignedInnertube();
+  // Another stats request can be refused while this one prepares its URL.
+  if (target.refused || (!final && play !== target)) return;
   const visitor = yt.session.context.client.visitorData;
   const response = await bridge.call('yt.fetch', {
     url,
@@ -136,25 +146,42 @@ async function ping(url: string): Promise<number> {
     headers: visitor ? { 'X-Goog-Visitor-Id': visitor } : {},
     auth: true,
   });
+  if (isYouTubeAccessDenied(response)) throw new YouTubeAccessError(`HTTP ${response.status}`);
+  // Stats normally return no content. Honor an explicit JSON refusal too.
+  if (response.bodyEncoding === 'text' && response.body.trimStart().startsWith('{')) {
+    let data: unknown;
+    try { data = JSON.parse(response.body); } catch { /* Non-JSON responses use the HTTP status. */ }
+    if (isYouTubeAccessDenied(data)) throw new YouTubeAccessError('YouTube declined this history report.');
+  }
   if (response.status >= 400) throw new Error(`HTTP ${response.status}`);
   return response.status;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-let session: Session | null = null;
-let opening: string | null = null;
+// Keep the play until it ends, even on refusal, so a timer or resume cannot
+// restart reporting. A repeat of the same video gets a new object.
+let play: Play | Session | null = null;
 
-async function open(videoId: string): Promise<void> {
+function activeSession(): Session | null {
+  return play && !play.refused && 'tracking' in play ? play : null;
+}
+
+async function open(target: Play): Promise<void> {
+  const { videoId } = target;
   for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt++) {
-    if (opening !== videoId) return;
+    if (play !== target) return;
     try {
       const tracking = await fetchTracking(videoId);
-      if (!tracking || opening !== videoId) return;
+      if (play !== target) return;
+      if (!tracking) {
+        target.refused = true;
+        return;
+      }
       const cpn = newCpn();
-      const status = await ping(await statsUrl(tracking.playback, cpn));
-      if (opening !== videoId) return;
-      session = { videoId, cpn, tracking, reported: 0, flushingTo: 0, atrSent: false, heard: 0 };
+      const status = await ping(target, await statsUrl(tracking.playback, cpn));
+      if (play !== target || status === undefined) return;
+      play = { videoId, cpn, tracking, reported: 0, flushingTo: 0, atrSent: false, heard: 0 };
       trackLog.i(`history: play registered for ${videoId} (HTTP ${status})`);
       // Recently Played on Home reads that history.
       setTimeout(() => {
@@ -164,19 +191,24 @@ async function open(videoId: string): Promise<void> {
       return;
     } catch (error) {
       trackLog.w(`history: registering ${videoId} failed (attempt ${attempt}/${OPEN_ATTEMPTS}): ${String(error)}`);
+      if (isYouTubeAccessDenied(error)) {
+        target.refused = true;
+        return;
+      }
       if (attempt < OPEN_ATTEMPTS) await sleep(OPEN_RETRY_MS);
     }
   }
 }
 
 async function flush(target: Session, seconds: number, final = false): Promise<void> {
-  if (!target.tracking.watchtime) return;
+  if (target.refused || !target.tracking.watchtime) return;
   // A closing report is worth sending even at a position already covered: it's the final=1 that counts.
   if (!final && seconds <= target.reported) return;
   target.flushingTo = Math.max(target.flushingTo, seconds);
   const s = String(Math.floor(seconds));
   try {
     await ping(
+      target,
       await statsUrl(target.tracking.watchtime, target.cpn, {
         st: '0',
         et: s,
@@ -184,25 +216,28 @@ async function flush(target: Session, seconds: number, final = false): Promise<v
         state: final ? 'paused' : 'playing',
         ...(final && { final: '1' }),
       }),
+      final,
     );
     target.reported = Math.max(target.reported, seconds);
   } catch (error) {
+    if (isYouTubeAccessDenied(error)) target.refused = true;
     trackLog.w(`history: watchtime ${s}s for ${target.videoId} failed: ${String(error)}`);
   }
 }
 
 /** Ends the current play, reporting how far it got. */
 function close(): void {
-  const closing = session;
-  session = null;
+  const closing = activeSession();
+  play = null;
   if (closing) void flush(closing, closing.heard, true);
 }
 
 function sample(): void {
   const { nowPlaying, status } = usePlayer.getState();
   const videoId = nowPlaying?.videoId ?? null;
-  if (session && session.videoId !== videoId) close();
-  if (!videoId) return;
+  if (play && play.videoId !== videoId) close();
+  if (!videoId || play?.refused) return;
+  const session = activeSession();
   if (status === 'paused') {
     if (session && session.videoId === videoId) {
       const audio = getAudio();
@@ -214,14 +249,17 @@ function sample(): void {
   if (status !== 'playing') return;
 
   if (!session) {
-    if (opening === videoId || !VIDEO_ID.test(videoId)) return;
+    if (play || !VIDEO_ID.test(videoId)) return;
     if (!useHistorySettings.getState().share || !extensionSupportsStats()) return;
-    opening = videoId;
+    const target: Play = { videoId };
+    play = target;
     void ensureYtAuth()
-      .then((auth) => (auth.signedIn ? open(videoId) : undefined))
-      .catch(() => undefined)
+      .then((auth) => (auth.signedIn ? open(target) : undefined))
+      .catch((error: unknown) => {
+        if (isYouTubeAccessDenied(error)) target.refused = true;
+      })
       .finally(() => {
-        if (opening === videoId) opening = null;
+        if (play === target && !target.refused) play = null;
       });
     return;
   }
@@ -230,15 +268,17 @@ function sample(): void {
   if (!audio) return;
   const position = audio.currentTime;
   session.heard = Math.max(session.heard, position);
-  const current = session;
-  if (!current.atrSent && position >= current.tracking.atrAfterSec && current.tracking.atr) {
-    current.atrSent = true;
+  if (!session.atrSent && position >= session.tracking.atrAfterSec && session.tracking.atr) {
+    session.atrSent = true;
     // Its base URL already carries ver, c and cver; it goes as it is, with the nonce.
-    void statsUrl(current.tracking.atr, current.cpn, {}, true)
-      .then(ping)
-      .catch((error: unknown) => trackLog.w(`history: atr for ${current.videoId} failed: ${String(error)}`));
+    void statsUrl(session.tracking.atr, session.cpn, {}, true)
+      .then((url) => ping(session, url))
+      .catch((error: unknown) => {
+        if (isYouTubeAccessDenied(error)) session.refused = true;
+        trackLog.w(`history: atr for ${session.videoId} failed: ${String(error)}`);
+      });
   }
-  if (position - Math.max(current.reported, current.flushingTo) >= REPORT_INTERVAL_SEC) void flush(current, position);
+  if (position - Math.max(session.reported, session.flushingTo) >= REPORT_INTERVAL_SEC) void flush(session, position);
 }
 
 /** Runs for the app's lifetime (AppShell). */
@@ -248,27 +288,22 @@ export function startHistoryReporting(): () => void {
   });
   // Switched off mid-play: this play stops being reported, as if it had never been shared.
   const offSettings = useHistorySettings.subscribe((state) => {
-    if (!state.share) {
-      session = null;
-      opening = null;
-    }
+    if (!state.share && !play?.refused) play = null;
   });
   // Played to the end: closed here, as the phone's track transition closes it. A repeat-one
   // loop keeps the same video, so it is only a new play this way, and the queue's last song
   // gets its closing report instead of reading as abandoned at the last 30 s sample.
-  const offEnded = onTrackEnded(() => {
+  const onUnload = () => {
+    const session = activeSession();
     const audio = getAudio();
     if (session && audio) session.heard = Math.max(session.heard, audio.currentTime);
     close();
-  });
+  };
+  const offEnded = onTrackEnded(onUnload);
   const timer = setInterval(sample, SAMPLE_MS);
   const onHide = () => {
+    const session = activeSession();
     if (document.visibilityState === 'hidden' && session) void flush(session, session.heard);
-  };
-  const onUnload = () => {
-    const audio = getAudio();
-    if (session && audio) session.heard = Math.max(session.heard, audio.currentTime);
-    close();
   };
   document.addEventListener('visibilitychange', onHide);
   window.addEventListener('beforeunload', onUnload);

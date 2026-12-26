@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { parseVersions, VersionTimeMap } from './versionSwitch';
+import { describe, expect, it, vi } from 'vitest';
+import { otherVersionOf, parseVersions, VersionTimeMap } from './versionSwitch';
+import { searchCatalogSongs } from '@/data/music/api';
+
+vi.mock('@/config', () => ({ config: { ios: true } }));
+vi.mock('@/extension/useYtAuth', () => ({ ytAuthSnapshot: () => ({ signedIn: false }) }));
+vi.mock('@/data/music/api', () => ({ fetchWatchNext: async () => ({}), searchCatalogSongs: vi.fn(), searchVideos: vi.fn() }));
 
 const row = (videoId: string, type: string, byline: string[]) => ({
   videoId,
@@ -60,4 +65,13 @@ describe('parseVersions', () => {
     expect(info.official).toBe(null);
     expect(info.self?.artists.map((a) => a.name)).toEqual(['Artist']);
   });
+});
+
+it('stops alternate search terms when YouTube refuses the first version search', async () => {
+  vi.mocked(searchCatalogSongs).mockRejectedValueOnce(new Error('HTTP 429'));
+  await expect(otherVersionOf({
+    videoId: 'unpaired001', title: 'Song', artists: [{ name: 'Singer', id: null }],
+    album: null, durationSec: 180, explicit: false, thumbnail: null, index: null, plays: null,
+  })).rejects.toThrow('HTTP 429');
+  expect(searchCatalogSongs).toHaveBeenCalledOnce();
 });

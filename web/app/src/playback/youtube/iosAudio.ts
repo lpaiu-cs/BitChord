@@ -1,3 +1,5 @@
+import { isYouTubeAccessDenied, YouTubeAccessError } from './access';
+
 /** AVFoundation can seek an audio-only HLS rendition without opening a whole DASH file. */
 export const HLS_MIME = 'application/vnd.apple.mpegurl';
 
@@ -60,7 +62,7 @@ export function hlsAudioUrl(master: string, base: string): string | null {
   return null;
 }
 
-export class MediaAccessError extends Error {}
+export class MediaAccessError extends YouTubeAccessError {}
 
 /** Fetch just the multivariant playlist. WebKit streams the media itself. */
 export async function iosAudioPlaylist(master: string, controller: AbortController): Promise<string | null> {
@@ -75,7 +77,7 @@ export async function iosAudioPlaylist(master: string, controller: AbortControll
     if (!response.ok) return null;
     return hlsAudioUrl(await response.text(), response.url || url);
   } catch (error) {
-    if (error instanceof MediaAccessError) throw error;
+    if (isYouTubeAccessDenied(error)) throw error;
     // A missing or temporarily unavailable playlist can still have an AAC file.
     return null;
   } finally {

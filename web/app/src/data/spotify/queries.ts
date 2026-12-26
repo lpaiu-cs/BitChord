@@ -1,8 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import type { SpotifyTrack } from '@bitchord/shared/bridge';
+import { config } from '@/config';
 import type { Track } from '@/data/music/types';
 import { useSpotifyAuth, useSpotifySignedIn } from '@/extension/useSpotifyAuth';
+import { isYouTubeAccessDenied } from '@/playback/youtube/access';
 import { fetchSpotifyPlaylistInfo, fetchSpotifyPlaylists, fetchSpotifyTracks, matchToYouTube, pendingTrack } from './api';
 
 export function useSpotifyPlaylists() {
@@ -52,6 +54,7 @@ class PlaylistJob {
   private readonly listeners = new Set<() => void>();
   private fetching = false;
   private readonly inFlight = new Set<number>();
+  private matchAttempt = 0;
 
   constructor(private readonly playlistId: string) {}
 
@@ -69,7 +72,8 @@ class PlaylistJob {
 
   retry() {
     if (this.state.status !== 'error') return;
-    this.emit({ status: 'loading', error: null });
+    this.matchAttempt++;
+    this.emit({ status: this.source.length && !this.fetching ? 'ready' : 'loading', error: null });
     this.start();
   }
 
@@ -83,8 +87,13 @@ class PlaylistJob {
         this.emit({ rows, total });
         this.pump();
       })
-        .then(() => this.emit({ status: 'ready' }))
-        .catch((error: unknown) => this.emit({ status: this.source.length ? 'ready' : 'error', error }))
+        // A later Spotify page must not clear a YouTube refusal.
+        .then(() => {
+          if (this.state.status !== 'error') this.emit({ status: 'ready' });
+        })
+        .catch((error: unknown) => {
+          if (this.state.status !== 'error') this.emit({ status: this.source.length ? 'ready' : 'error', error });
+        })
         .finally(() => (this.fetching = false));
       return;
     }
@@ -93,14 +102,21 @@ class PlaylistJob {
 
   /** Keeps up to MATCH_PARALLELISM lookups going, in order, while someone is looking. */
   private pump() {
-    while (this.inFlight.size < MATCH_PARALLELISM && this.listeners.size > 0) {
+    while (this.state.status !== 'error' && this.inFlight.size < MATCH_PARALLELISM && this.listeners.size > 0) {
       const index = this.state.rows.findIndex((r, i) => r.unavailable === 'matching' && !this.inFlight.has(i));
       if (index < 0) return;
       this.inFlight.add(index);
       const track = this.source[index]!;
+      const attempt = this.matchAttempt;
       void matchToYouTube(track)
-        .catch(() => null)
+        .catch((error: unknown) => {
+          if (!config.ios || !isYouTubeAccessDenied(error)) return null;
+          // Keep this row pending. An old request cannot cancel a manual retry.
+          if (attempt === this.matchAttempt) this.emit({ status: 'error', error });
+          return undefined;
+        })
         .then((found) => {
+          if (found === undefined) return;
           const rows = [...this.state.rows];
           rows[index] = found ?? pendingTrack(track, 'missing');
           this.emit({ rows });

@@ -3,6 +3,7 @@ import { config } from '@/config';
 import { connection } from '@/lib/connection';
 import { trackLog } from '../trackLog';
 import { botguard } from './botguard';
+import { isYouTubeAccessDenied, isYouTubeVerification, YouTubeAccessError } from './access';
 import { iosAudioPlaylist } from './iosAudio';
 
 /**
@@ -197,7 +198,7 @@ export async function playerRequest(
 }
 
 /** YouTube needs the listener to act. Stop this attempt, but let them retry after verification. */
-export class VerificationRequiredError extends Error {
+export class VerificationRequiredError extends YouTubeAccessError {
   override readonly name = 'VerificationRequiredError';
 
   constructor() {
@@ -228,6 +229,9 @@ interface Ahead {
   videoId: string;
   at: number;
   answer: Promise<ResolvedPlayer>;
+  // Only a completed, usable answer can safely be dropped on a path change.
+  usable?: boolean;
+  stale?: boolean;
   preparedAudio?: ResolvedPlayer['preparedAudio'];
 }
 
@@ -243,29 +247,45 @@ const AHEAD_TTL_MS = 30 * 60_000;
  * round trip. Neither request starts a media download.
  */
 export function resolveAhead(yt: Innertube, videoId: string, prepareHls = false): void {
-  if (ahead?.videoId === videoId && Date.now() - ahead.at < AHEAD_TTL_MS) return;
+  if (ahead && Date.now() - ahead.at >= AHEAD_TTL_MS) expireAhead();
+  if (ahead?.videoId === videoId) return;
   forgetAhead();
   const answer = resolvePlayer(yt, videoId);
   const asked: Ahead = { videoId, at: Date.now(), answer };
   ahead = asked;
+  const ready = () => {
+    if (ahead !== asked) return;
+    if (asked.stale) forgetAhead();
+    else asked.usable = true;
+  };
   answer.then(({ info }) => {
     // Only the next track, only while still queued. If playback already
     // took the pending answer, it will request the playlist itself.
     const master = info.streaming_data?.hls_manifest_url;
-    if (ahead !== asked || !prepareHls || !master) return;
+    if (ahead !== asked) return;
+    if (asked.stale || !prepareHls || !master) return ready();
     const controller = new AbortController();
     const playlist = iosAudioPlaylist(master, controller);
     asked.preparedAudio = { controller, playlist };
     // Keep a refusal on this promise for the player to surface once. A
     // discarded queue entry must not produce an unhandled rejection.
-    void playlist.catch(() => {});
+    void playlist.then(ready, () => {});
   }, (error: unknown) => {
-    // A check is handed to the player once. Queue edits must not retry it.
-    if (ahead === asked && !(error instanceof VerificationRequiredError)) ahead = null;
+    // A refusal is handed to the player once. Queue edits must not retry it.
+    if (ahead === asked && !isYouTubeAccessDenied(error)) ahead = null;
   });
 }
 
-/** Drops the answer asked for ahead: its stream URLs are bound to the address it was asked from. */
+// Expiry invalidates media URLs, not refusals. Keep a pending result until
+// we know which one it is, even if Play takes it while the network changes.
+function expireAhead() {
+  if (!ahead || ahead.stale) return;
+  if (ahead.usable) return forgetAhead();
+  ahead.stale = true;
+  ahead.preparedAudio?.controller.abort();
+}
+
+/** A different queue selection or session discards the whole preload. */
 export function forgetAhead(): void {
   ahead?.preparedAudio?.controller.abort();
   ahead = null;
@@ -273,8 +293,8 @@ export function forgetAhead(): void {
 
 if (config.ios && typeof window !== 'undefined') {
   // The app's NetworkWatch reports a new path as the connection's `change` (web/ios-bridge/src/page.ts).
-  connection()?.addEventListener('change', forgetAhead);
-  addEventListener('online', forgetAhead);
+  connection()?.addEventListener('change', expireAhead);
+  addEventListener('online', expireAhead);
 }
 
 /**
@@ -293,16 +313,20 @@ export async function resolvePlayer(
 ): Promise<ResolvedPlayer> {
   const known = knownVerdict(videoId, signed);
   if (known) throw new UnplayableError(known.reason, known.ageGated);
-  if (ahead && Date.now() - ahead.at >= AHEAD_TTL_MS) forgetAhead();
+  if (ahead && Date.now() - ahead.at >= AHEAD_TTL_MS) expireAhead();
   if (!signed && skip.size === 0 && ahead?.videoId === videoId) {
     const taken = ahead;
     ahead = null;
     try {
       const resolved = await taken.answer;
-      trackLog.d(`${resolved.client} answered ahead of time`, videoId);
-      return { ...resolved, prefetched: true, preparedAudio: taken.preparedAudio };
+      if (!taken.stale) {
+        trackLog.d(`${resolved.client} answered ahead of time`, videoId);
+        return { ...resolved, prefetched: true, preparedAudio: taken.preparedAudio };
+      }
+      // Propagate an HLS refusal before asking for a fresh player URL.
+      await taken.preparedAudio?.playlist;
     } catch (error) {
-      if (error instanceof VerificationRequiredError) throw error;
+      if (isYouTubeAccessDenied(error)) throw error;
       // Asked again below, as if it never had been.
     }
   }
@@ -317,6 +341,12 @@ export async function resolvePlayer(
     const started = performance.now();
     try {
       const response = await playerRequest(yt, videoId, client);
+      if (config.ios) {
+        // VideoInfo can turn a raw ERROR response into a generic "unavailable".
+        const data = response.data?.playerResponse ?? response.data;
+        if (isYouTubeVerification(data?.playabilityStatus)) throw new VerificationRequiredError();
+        if (isYouTubeAccessDenied(data)) throw new YouTubeAccessError('YouTube declined this request. Try again later.');
+      }
       const info = new YT.VideoInfo([response], yt.actions, Utils.generateRandomString(16));
       const status = info.playability_status?.status;
       const ms = Math.round(performance.now() - started);
@@ -330,7 +360,7 @@ export async function resolvePlayer(
       const reason = info.playability_status?.reason ?? (status === 'OK' ? 'no audio stream in the response' : status ?? 'no status');
       // "Sign in to confirm your age" is a track restriction. Other checks
       // must not blacklist the song or its only iOS client, or cycle identities.
-      if (!AGE_GATE.test(reason) && VERIFY.test(reason)) {
+      if (config.ios ? isYouTubeVerification(info.playability_status) : !AGE_GATE.test(reason) && VERIFY.test(reason)) {
         trackLog.w(`${client}: ${reason}`, videoId);
         throw new VerificationRequiredError();
       }
@@ -343,7 +373,7 @@ export async function resolvePlayer(
       if (!config.ios || verdict) excludeClient(videoId, client, `${status}: ${reason} (${ms}ms)`, signed);
       else trackLog.w(`${client}: ${reason} (${ms}ms)`, videoId);
     } catch (error) {
-      if (error instanceof VerificationRequiredError) throw error;
+      if (error instanceof VerificationRequiredError || (config.ios && isYouTubeAccessDenied(error))) throw error;
       lastReason = String(error);
       // A request that never got an answer says nothing about the client. On
       // iOS it's the only one, and benching it would fail the track for ten minutes.

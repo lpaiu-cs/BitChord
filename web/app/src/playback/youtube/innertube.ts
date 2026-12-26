@@ -1,4 +1,5 @@
 import type { Innertube, Types } from 'youtubei.js/web';
+import { isYouTubeAccessDenied, YouTubeAccessError } from './access';
 import { config } from '@/config';
 import { getBridge } from '@/extension/bridge';
 import { ensureYtAuth, identityOf, noteMusicIdentity } from '@/extension/useYtAuth';
@@ -46,7 +47,10 @@ export function getSignedInnertube(): Promise<Innertube> {
 }
 
 async function signedInForBrowse(): Promise<boolean> {
-  const auth = await ensureYtAuth().catch(() => null);
+  const auth = await ensureYtAuth().catch((error: unknown) => {
+    if (config.ios && isYouTubeAccessDenied(error)) throw error;
+    return null;
+  });
   // A failed auth read browses anonymously, and says so, so the answer that
   // does come later reloads what was read meanwhile (useYtAuth.adopt).
   noteMusicIdentity(auth ? identityOf(auth) : 'anonymous');
@@ -68,7 +72,7 @@ export async function getDiscoveryClient(as: 'public' | 'current' | 'signed'): P
   if (existing) return existing;
   const creating = import('youtubei.js/web').then(async ({ Innertube }) => {
     const yt = await Innertube.create({
-      fetch: signed ? signedFetch : discoveryFetch,
+      fetch: checkBrowseAccess(signed ? signedFetch : discoveryFetch),
       generate_session_locally: true,
       retrieve_innertube_config: false,
       retrieve_player: false,
@@ -81,6 +85,25 @@ export async function getDiscoveryClient(as: 'public' | 'current' | 'signed'): P
   });
   discovery.set(signed, creating);
   return creating;
+}
+
+// youtubei.js can discard a top-level error before getUpNext, search or
+// getPlaylist sees it. Check the decoded JSON of this response only, without
+// cloning large playlists, parsing them twice or issuing another request.
+function checkBrowseAccess(request: typeof fetch): typeof fetch {
+  if (!config.ios) return request;
+  return async (input, init) => {
+    const response = await request(input, init);
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    if (!response.ok || !isInnertubeCall(url) || !/\/(next|browse|search)$/.test(url.pathname)) return response;
+    const read = response.json.bind(response);
+    response.json = async () => {
+      const data = await read();
+      if (isYouTubeAccessDenied(data)) throw new YouTubeAccessError('YouTube declined this request. Try again later.');
+      return data;
+    };
+    return response;
+  };
 }
 
 /** Only transport failures are safe to refresh on reconnect or return to the app. */
@@ -335,7 +358,7 @@ async function connect(fetch: typeof globalThis.fetch, signal?: AbortSignal): Pr
       // Don't persist a generated fallback if iOS could not obtain a real
       // session. Leave the original error visible for a deliberate retry.
       fail_fast: config.ios,
-      fetch,
+      fetch: checkBrowseAccess(fetch),
       retrieve_player: true,
     });
     if (signal?.aborted) throw new DOMException('Session expired', 'AbortError');

@@ -6,6 +6,7 @@ import type { Track } from '@/data/music/types';
 import { toast } from './toast';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
+import { isYouTubeAccessDenied } from '@/playback/youtube/access';
 import { audioBridge } from '@/playback/youtube/nativeAudio';
 import { isNativePlayable, nativeQueue, reconcileQueue, restoreRow, type NativeSelection } from '@/playback/youtube/nativeQueue';
 import { holdAcrossGaps, playbackDuration } from '@/lib/iosApp';
@@ -341,6 +342,9 @@ function getDecks(): Promise<Deck[]> {
         deck.releaseHold = holdAcrossGaps(audio, { inFront: () => decks?.[active] === deck, knownSec: () => deck.holds?.durationSec ?? 0 });
       }
       if (engine.native?.ownsQueue) {
+        engine.native.onRadioDenied = (revision) => {
+          if (decks?.[active] === deck && revision === radioSession.revision) radioSession.denied = true;
+        };
         engine.native.onRestart = () => {
           if (decks?.[active] !== deck) return;
           deck.musicNext = undefined;
@@ -662,6 +666,8 @@ const IOS_MUSIC_ONLY_TAP_MS = 2_500;
 
 /** Videos already answered, so a crossfade waits for the answer instead of starting the video. */
 const musicOnlyAnswered = new Set<string>();
+// A declined match belongs to this selection. Never cache it as a missing song.
+let musicOnlyDenied = new Set<string>();
 const musicOnlyPending = new Map<string, Promise<void>>();
 
 /** Off in a party, where everyone hears the one cut. */
@@ -672,6 +678,8 @@ function musicOnlyActive(): boolean {
 /** The catalogue cut of [videoId], through the same cached lookup the player menu uses. */
 async function musicOnlyCut(videoId: string, tap: boolean): Promise<Track | null | undefined> {
   const native = config.ios && audioBridge()?.nativeQueue;
+  const denied = musicOnlyDenied;
+  if (denied.has(videoId)) return;
   const timeout = tap && native ? IOS_MUSIC_ONLY_TAP_MS : MUSIC_ONLY_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -681,6 +689,12 @@ async function musicOnlyCut(videoId: string, tap: boolean): Promise<Track | null
         queryFn: async () => (await import('@/data/music/api')).fetchAudioVersion(videoId),
         staleTime: Infinity,
         retry: 0,
+      }).catch((error: unknown) => {
+        // The query can finish after the tap timeout. Only its own selection
+        // should remember a refusal, even if the same video was tapped again.
+        if (!config.ios || !isYouTubeAccessDenied(error)) throw error;
+        denied.add(videoId);
+        return undefined;
       }),
       new Promise<null | undefined>((resolve) => { timer = setTimeout(() => resolve(native ? undefined : null), timeout); }),
     ]);
@@ -856,6 +870,7 @@ let canonical: Map<string, number> | null = null;
 // A cursor belongs to this queue start, even if the same playlist is opened
 // again. Single search picks on iOS retain the underlying playlist.
 interface PlaylistCursor {
+  denied?: boolean;
   source: QueueSource;
   next: NonNullable<Paged<Track[]>['next']>;
   pending?: Promise<void>;
@@ -932,6 +947,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
       void startAt(0);
     }
     const seedId = get().queue[get().index]?.entryId;
+    const session = radioSession;
     intent();
     try {
       const { fetchRadio } = await import('@/data/music/api');
@@ -949,14 +965,20 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
         RADIO_LENGTH,
         seedIsVideo && !musicOnlyActive(),
       );
-      if (keep && !extra.length) return;
-      if (keep) canonical = null;
+      if (keep) {
+        if (!extra.length || session !== radioSession) return;
+        // A successful explicit station replaces the old radio, even when
+        // the current song continues in the same native player.
+        radioSession = { denied: false, revision: session.revision + 1 };
+        canonical = null;
+      }
       selectionVersion++;
       clearPlaylistCursor();
       set({ queue: [...base, ...extra.map((t) => asEntry(t, 'context', source))] });
       exhaustedSeeds.delete(track.videoId);
       trackLog.i(`radio: ${extra.length} tracks from ${track.title}`, track.videoId);
     } catch (error) {
+      stopDeniedRadio(session, error);
       trackLog.w(`couldn't load the radio: ${String(error)}`, track.videoId);
       throw error;
     }
@@ -1241,6 +1263,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     set({ preferMusicOnly });
     saveSettings(get());
     if (!preferMusicOnly) return;
+    musicOnlyDenied = new Set();
     const { index, status } = get();
     if (index < 0) return;
     // A video already playing is swapped for its song, at the same position.
@@ -1279,6 +1302,7 @@ function positions(queue: readonly QueueEntry[]): Map<string, number> {
 function loadPlaylistPage(cursor: PlaylistCursor): Promise<void> {
   if (cursor.pending) return cursor.pending;
   if (usePlayer.getState().playlistPage?.status === 'error') usePlayer.setState({ playlistPage: { status: 'loading' } });
+  cursor.denied = false;
   const request = cursor.next;
   cursor.pending = request().then(({ data, next }) => {
     if (cursor !== playlistCursor) return;
@@ -1309,6 +1333,7 @@ function loadPlaylistPage(cursor: PlaylistCursor): Promise<void> {
   }, (error) => {
     if (cursor !== playlistCursor) return;
     cursor.pending = undefined;
+    cursor.denied = isYouTubeAccessDenied(error);
     trackLog.w(`Couldn't load more songs from the playlist: ${String(error)}`);
     const retry = () => {
       if (cursor === playlistCursor && cursor.next === request) void loadPlaylistPage(cursor);
@@ -1324,6 +1349,8 @@ function pendingPlaylistPage(auto: boolean): Promise<void> | null {
   if (!playlistCursor || inParty()) return null;
   const { queue, index, repeat } = usePlayer.getState();
   if ((auto && repeat === 'one') || index + 1 < queue.length) return null;
+  // Keep the page boundary until the listener explicitly retries.
+  if (auto && playlistCursor.denied && !playlistCursor.pending) return Promise.resolve();
   return loadPlaylistPage(playlistCursor);
 }
 
@@ -1357,7 +1384,13 @@ interface StartOptions {
 /** Loads queue[at] into the deck in front and plays it. `auto` marks a move the player made on its own. */
 async function startAt(at: number, { startSec = 0, auto = false, autoplay = true, manualRetry = false, priorRoute }: StartOptions = {}): Promise<void> {
   const state = usePlayer.getState();
-  if (!auto) failedEntries.clear();
+  if (!auto) {
+    failedEntries.clear();
+    if (config.ios) {
+      musicOnlyDenied = new Set();
+      radioSession = { denied: false, revision: 0 };
+    }
+  }
   let entry = state.queue[at];
   if (!entry) return;
   prefetching = null;
@@ -1453,7 +1486,8 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     const message = error instanceof Error ? error.message : String(error);
     usePlayer.setState({ status: 'error', error: message });
     // A track the player reached on its own that can't play is skipped, as on the phone.
-    if (!canSkip || (error instanceof Error && error.name === 'VerificationRequiredError')) return;
+    if (!canSkip || (config.ios && isYouTubeAccessDenied(error)) ||
+        (error instanceof Error && error.name === 'VerificationRequiredError')) return;
     if (planNext(true)?.kind === 'index' || playlistCursor?.pending) {
       const skipGeneration = pauseGeneration;
       const selection = selectionVersion;
@@ -1582,7 +1616,9 @@ function prepareNextStream() {
 }
 
 function currentNativeQueue() {
-  return nativeQueue(usePlayer.getState(), !!playlistCursor, inParty(), musicOnlyActive());
+  const queue = nativeQueue(usePlayer.getState(), !!playlistCursor, inParty(), musicOnlyActive());
+  if (queue && radioSession.revision) queue.radioRevision = radioSession.revision;
+  return queue && radioSession.denied ? { ...queue, allowRadio: false, radioDenied: true } : queue;
 }
 
 function itemWithAllowedRadio(item: NativeSelection): NativeSelection {
@@ -1636,6 +1672,16 @@ function warmNextAddonSearch() {
 const MAX_QUEUED_AUTOPLAY = 10;
 /** How many songs "Start radio" queues (the phone's radio page). */
 const RADIO_LENGTH = 25;
+// Share a refusal across the foreground, lock screen and watchdog until a
+// new playback selection. A late reply must not disable a replacement queue.
+let radioSession = { denied: false, revision: 0 };
+function stopDeniedRadio(session: typeof radioSession, error: unknown) {
+  if (!config.ios || session !== radioSession || !isYouTubeAccessDenied(error)) return;
+  session.denied = true;
+  const engine = decks?.[active]?.engine;
+  if (engine?.native?.ownsQueue) engine.publishNativeQueue(currentNativeQueue);
+}
+
 let refilling: { entryId: string; promise: Promise<void> } | null = null;
 /** The track the last top-up was seeded from, so one track isn't asked about twice. */
 let autoplaySeed: string | null = null;
@@ -1650,7 +1696,8 @@ const exhaustedSeeds = new Set<string>();
 function refillAutoplay(force = false, anySeed = false): Promise<void> {
   const { autoplay, repeat, queue, index } = usePlayer.getState();
   // Only recommend once the full set is known, including songs on later pages.
-  if (playlistCursor || !autoplay || repeat !== 'off' || index < 0) return Promise.resolve();
+  const session = radioSession;
+  if (session.denied || playlistCursor || !autoplay || repeat !== 'off' || index < 0) return Promise.resolve();
   // A party's AutoPlay goes through the server (party/partySync.ts), never straight onto this queue.
   if (partyHooks?.inParty()) return Promise.resolve();
   const needed = MAX_QUEUED_AUTOPLAY - queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
@@ -1687,7 +1734,7 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
       const { fetchRadio } = await import('@/data/music/api');
       const { candidates, seedIsVideo } = await fetchRadio(seed.videoId);
       const current = usePlayer.getState();
-      if (!stillCurrent() || !current.autoplay || current.repeat !== 'off') {
+      if (session.revision !== radioSession.revision || radioSession.denied || !stillCurrent() || !current.autoplay || current.repeat !== 'off') {
         autoplaySeed = null;
         return;
       }
@@ -1706,6 +1753,7 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
       usePlayer.setState({ queue: [...current.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))] });
       trackLog.i(`AutoPlay added ${extra.length} tracks from ${seed.title}'s radio`, seed.videoId);
     } catch (error) {
+      stopDeniedRadio(session, error);
       trackLog.w(`AutoPlay couldn't load the radio: ${String(error)}`, seed.videoId);
       autoplaySeed = null;
     } finally {
@@ -1730,7 +1778,7 @@ let lastEmptyRetry = 0;
 function ensureAutoplay() {
   const { autoplay, repeat, queue, index, status } = usePlayer.getState();
   if (!autoplay || repeat !== 'off' || index < 0 || status !== 'playing' || partyHooks?.inParty()) return;
-  if (index + 1 < queue.length || refilling) return;
+  if (radioSession.denied || index + 1 < queue.length || refilling) return;
   // Only addon rows so far: no YouTube radio to ask for (refillAutoplay's seed).
   if (queue.slice(0, index + 1).every((e) => e.track.videoId.startsWith('src:'))) return;
   const now = Date.now();
@@ -2460,6 +2508,7 @@ export async function reconnectIosAudio(onRejoin?: (data: RejoinedHistory) => vo
     if (token !== loadToken || !deck.engine.native) return;
     await deck.engine.attachNative(snapshot, currentNativeQueue, (snapshot) => {
       if (token !== loadToken || !snapshot.entryId) return;
+      radioSession = { denied: !!snapshot.radioDenied, revision: snapshot.radioRevision ?? 0 };
       const saved = usePlayer.getState().queue;
       selectNativeItem(deck, { ...snapshot, entryId: snapshot.entryId });
       if (!onRejoin) return;

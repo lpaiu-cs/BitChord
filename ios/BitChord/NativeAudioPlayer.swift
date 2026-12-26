@@ -46,6 +46,10 @@ final class NativeAudioPlayer {
         var denials: [String: (videoId: String, error: NativeStreamError)] = [:]
         var radio: Task<Void, Never>?
         var radioSeed: String?
+        // A refusal stops automatic recommendations for this queue, including
+        // transitions between the page and native background playback.
+        var radioDenied = false
+        var radioRevision = 0
         var pendingEndRoute: Int?
         var stall = BufferProgress()
         var rescue: Task<Void, Never>?
@@ -458,6 +462,18 @@ final class NativeAudioPlayer {
         case "queue":
             guard let queue = NativeQueue(params, videoId: track.videoId),
                   track.entryId.isEmpty || queue.current.id == track.entryId else { return NSNull() }
+            // Only a successful manual station starts a new revision.
+            // A delayed queue edit must not undo the new station or its verdict.
+            let radioRevision = params["radioRevision"] as? Int ?? 0
+            guard radioRevision >= track.radioRevision else { return NSNull() }
+            if radioRevision > track.radioRevision {
+                track.radioRevision = radioRevision
+                track.radioDenied = false
+                track.radio?.cancel()
+                track.radio = nil
+                track.radioSeed = nil
+                track.appended.removeAll()
+            }
             track.entryId = queue.current.id
             track.queue = queue
             if !track.denials.isEmpty {
@@ -475,7 +491,9 @@ final class NativeAudioPlayer {
                 let removed = track.queue?.consumePlayedUserEntries() ?? []
                 track.dropped += removed.filter { !track.dropped.contains($0) }
             }
-            if !queue.allowRadio {
+            if params["radioDenied"] as? Bool == true { track.radioDenied = true }
+            let allowRadio = queue.allowRadio && !track.radioDenied
+            if !allowRadio {
                 track.appended.removeAll()
                 track.radio?.cancel()
                 track.radio = nil
@@ -483,7 +501,7 @@ final class NativeAudioPlayer {
             } else if let last = track.appended.last, queue.entries.contains(where: { $0.id == last.id }) {
                 track.appended.removeAll()
             }
-            if track.pendingEndRoute != nil && (!queue.allowRadio || queue.upcoming > 0) {
+            if track.pendingEndRoute != nil && (!allowRadio || queue.upcoming > 0) {
                 completePendingEnd(track)
             } else {
                 updateControls(track)
@@ -954,6 +972,8 @@ final class NativeAudioPlayer {
                                    "signed": track.signed, "title": track.title, "artist": track.artist, "format": track.format]
         data["artwork"] = track.artwork
         data["routeRevision"] = routeGeneration
+        if track.radioDenied { data["radioDenied"] = true }
+        if track.radioRevision > 0 { data["radioRevision"] = track.radioRevision }
         return data
     }
 
@@ -985,6 +1005,7 @@ final class NativeAudioPlayer {
             data["routeRevision"] = routeGeneration
             if canResolve(track) { data["paused"] = !track.errorWhilePlaying }
             data["terminal"] = canResolve(track)
+            data["accessDenied"] = status != nil || track.sourceError?.isAccessDenied == true
             data["verification"] = track.sourceError == .verification || track.sourceError == .botCheck
             data["unsupportedFormat"] = track.sourceError == .unsupportedFormat
             data["message"] = track.errorMessage ?? errorMessage(track)
@@ -1131,7 +1152,7 @@ extension NativeAudioPlayer {
             } catch let error as NativeStreamError {
                 if !entryId.isEmpty, !Task.isCancelled {
                     switch error {
-                    case .refused, .botCheck, .verification, .ageRestricted:
+                    case .refused, .botCheck, .verification, .clientRejected, .ageRestricted:
                         track?.denials[entryId] = (videoId, error)
                     case .transient, .unavailable, .unsupportedFormat: break
                     }
@@ -1411,7 +1432,7 @@ extension NativeAudioPlayer {
     }
 
     private func refillRadio(_ track: Track) {
-        guard let radio, track === active, track.state == "playing",
+        guard let radio, track === active, track.state == "playing", !track.radioDenied,
               UIApplication.shared.applicationState == .background || detachedID == track.id,
               let queue = track.queue, queue.allowRadio, queue.upcoming <= 2,
               track.radioSeed != track.entryId, track.radio == nil else { return }
@@ -1420,10 +1441,22 @@ extension NativeAudioPlayer {
         guard !track.nextHasAccount || resolver == nil || resolver?.isCurrent(identity) == true else { return }
         track.radioSeed = track.entryId
         track.radio = Task { [weak self, weak track] in
-            let rows = (try? await radio(videoId, identity)) ?? []
+            let result: Result<[[String: Any]], Error>
+            do { result = .success(try await radio(videoId, identity)) }
+            catch { result = .failure(error) }
             guard !Task.isCancelled, let self, let track, track === self.active else { return }
             track.radio = nil
             defer { self.completePendingEnd(track) }
+            if case .failure(let error as NativeStreamError) = result, error.isAccessDenied {
+                track.radioDenied = true
+                if self.detachedID == nil {
+                    var notice = self.snapshot(track)
+                    notice["event"] = "radioDenied"
+                    self.emit(notice)
+                }
+                return
+            }
+            guard case .success(let rows) = result else { return }
             guard track.queue?.allowRadio == true, (track.queue?.upcoming ?? 3) <= 2 else { return }
             let extra = track.queue?.appendRadio(rows) ?? []
             guard !extra.isEmpty else { return }
@@ -1447,6 +1480,7 @@ extension NativeAudioPlayer {
         }
         switch track.sourceError {
         case .verification: return "Check your YouTube sign-in and selected channel, then try again."
+        case .clientRejected: return "YouTube declined playback in this app. Try again later."
         case .botCheck: return "YouTube asked for verification. Confirm you're not a bot in YouTube, then try again."
         case .ageRestricted: return "This track is age-restricted. Check your YouTube account."
         case .unavailable: return "This track is unavailable."

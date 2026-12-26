@@ -10,7 +10,14 @@ struct NativeStreamSource {
 }
 
 enum NativeStreamError: Error, Equatable {
-    case refused(Int), verification, botCheck, ageRestricted, unavailable, unsupportedFormat, transient
+    case refused(Int), verification, botCheck, clientRejected, ageRestricted, unavailable, unsupportedFormat, transient
+
+    var isAccessDenied: Bool {
+        switch self {
+        case .refused, .verification, .botCheck, .clientRejected: return true
+        case .ageRestricted, .unavailable, .unsupportedFormat, .transient: return false
+        }
+    }
 }
 
 /// The player, its next item and a stream refresh all use the same native
@@ -216,19 +223,7 @@ final class NativeStreamResolver {
         guard let status = response["playabilityStatus"] as? Object, let code = status["status"] as? String else {
             throw NativeStreamError.transient
         }
-        if code != "OK" {
-            let reason = (status["reason"] as? String ?? "").lowercased()
-            if reason.contains("not a bot") { throw NativeStreamError.botCheck }
-            if ["AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED"].contains(code) ||
-                reason.range(of: "(confirm|verify) your age|age[- ]restricted|inappropriate for some users",
-                             options: .regularExpression) != nil { throw NativeStreamError.ageRestricted }
-            if reason.range(of: "private|country|region|premium", options: .regularExpression) != nil {
-                throw NativeStreamError.unavailable
-            }
-            if code == "LOGIN_REQUIRED" || reason.range(of: "sign in to confirm|verify it[’']s you",
-                                                        options: .regularExpression) != nil { throw NativeStreamError.verification }
-            throw NativeStreamError.unavailable
-        }
+        guard code == "OK" else { throw NativeStreamError.unavailable }
         let details = response["videoDetails"] as? Object ?? [:]
         if let id = details["videoId"] as? String, id != key.videoId { throw NativeStreamError.unavailable }
         guard let streams = response["streamingData"] as? Object else { throw NativeStreamError.unsupportedFormat }
@@ -404,14 +399,56 @@ final class NativeStreamResolver {
                                cookies: cookies.filter { CookieJar.matches($0, url: url) })
         }
         let (data, response) = try await load(request, step: player ? .player : .radio)
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? Object else { throw NativeStreamError.transient }
+        // A slow second cookie check must not turn a refusal into a retry.
+        try Self.checkAccess(object)
         if let identity {
             try await validate(identity)
             try Task.checkCancellation()
             await cookieJar.keep(from: response, for: url)
             try Task.checkCancellation()
         }
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? Object else { throw NativeStreamError.transient }
         return object
+    }
+
+    /// Both /player and /next can carry a refusal in an HTTP 200 response.
+    /// Inspect only error fields, never titles or recommended video text.
+    private static func checkAccess(_ object: Object) throws {
+        let error = object["error"] as? Object
+        for raw in [error?["code"], error?["status"]] {
+            if let status = raw as? Int ?? Int(raw as? String ?? ""), [401, 403, 429].contains(status) {
+                throw NativeStreamError.refused(status)
+            }
+        }
+        switch error?["status"] as? String {
+        case "UNAUTHENTICATED": throw NativeStreamError.refused(401)
+        case "PERMISSION_DENIED": throw NativeStreamError.refused(403)
+        case "RESOURCE_EXHAUSTED": throw NativeStreamError.refused(429)
+        default: break
+        }
+        let status = object["playabilityStatus"] as? Object
+        let code = status?["status"] as? String ?? ""
+        guard error != nil || (status != nil && code != "OK") else { return }
+        let reason = (status?["reason"] as? String ?? "").lowercased()
+        let message = (error?["message"] as? String ?? "").lowercased()
+        if reason.contains("not a bot") || message.contains("not a bot") { throw NativeStreamError.botCheck }
+        // A rejected client is not an unavailable song. Skipping to the
+        // next item would only repeat the refusal for the entire queue.
+        if code == "UNPLAYABLE" || code == "ERROR" {
+            if reason.contains("the page needs to be reloaded") || reason.contains("not available on this app") {
+                throw NativeStreamError.clientRejected
+            }
+        }
+        if code == "AGE_CHECK_REQUIRED" || code == "AGE_VERIFICATION_REQUIRED" ||
+            reason.range(of: "(confirm|verify) your age|age[- ]restricted|inappropriate for some users",
+                         options: .regularExpression) != nil { throw NativeStreamError.ageRestricted }
+        if reason.range(of: "private|country|region|premium", options: .regularExpression) != nil {
+            throw NativeStreamError.unavailable
+        }
+        if code == "LOGIN_REQUIRED" || (reason + " " + message).range(of: "sign in to confirm|verify it[’']s you",
+                                                                    options: .regularExpression) != nil {
+            throw NativeStreamError.verification
+        }
     }
 
     /// Same account and brand channel as extension/lib/ytAuth.ts. Never

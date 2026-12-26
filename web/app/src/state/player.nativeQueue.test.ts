@@ -674,3 +674,80 @@ it('restores history for a consumed entry missing from both the saved and live q
   }));
   expect(player().queue.map((row) => row.entryId)).toEqual(['live']);
 });
+
+it('stops both radio loaders after a refusal, but preserves AutoPlay for a new selection', async () => {
+  await play(first, second);
+  radio.mockRejectedValueOnce(new Error('Request failed with status code 429'));
+  player().setAutoplay(true);
+  await vi.waitFor(() => expect(calls('queue').at(-1)).toMatchObject({
+    allowRadio: false, radioDenied: true, autoplay: true,
+  }));
+  const advance = { ...rows()[1], sequence: 1, reason: 'ended' };
+  notify('transition', advance);
+  notify('playing', advance);
+  expect(player().nowPlaying?.videoId).toBe(second);
+  player().cycleRepeat();
+  player().cycleRepeat();
+  player().cycleRepeat();
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: false, radioDenied: true });
+  expect(radio).toHaveBeenCalledOnce();
+  player().playTrack(song(third), { type: 'album', title: 'Next' });
+  await vi.waitFor(() => expect(calls('load')).toHaveLength(2));
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: true, autoplay: true });
+  notify('ready', { videoId: third });
+  notify('playing', { videoId: third });
+  await vi.waitFor(() => expect(radio).toHaveBeenCalledWith(third));
+  expect(radio).toHaveBeenCalledTimes(2);
+});
+
+it.each(['event', 'reattach'])('respects a native radio refusal from %s without stopping audio', async (source) => {
+  if (source === 'event') {
+    await play(first);
+    notify('radioDenied', { radioDenied: true });
+  } else {
+    const row = { entryId: 'id', tier: 'context', videoId: first, title: first, duration: 240 };
+    detachedAudio.mockResolvedValue({
+      ...row, id: 'live', position: 20, sequence: 1, revision: 0, paused: false, entries: [row],
+      signed: false, client: 'VISIONOS', radioDenied: true,
+    });
+    await state.reconnectIosAudio();
+    notify('playing', { ...row, sequence: 1 });
+  }
+  player().setAutoplay(true);
+  player().addToQueue([song(second)]);
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: false, radioDenied: true, autoplay: true });
+  expect(rows().map((r) => r.videoId)).toEqual([first, second]);
+  expect(player().status).toBe('playing');
+  expect(radio).not.toHaveBeenCalled();
+});
+
+it('remembers a refused Music Only lookup across edits but allows a manual selection to match again', async () => {
+  state.usePlayer.setState({ preferMusicOnly: true });
+  audioVersion.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('HTTP 429')).mockResolvedValueOnce(song(third));
+  await play(first, second, third);
+  await vi.waitFor(() => expect(audioVersion).toHaveBeenCalledWith(second));
+  player().removeAt(2);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(audioVersion).toHaveBeenCalledTimes(2);
+  player().next();
+  await vi.waitFor(() => expect(calls('load').at(-1)?.videoId).toBe(third));
+  expect(audioVersion.mock.calls.filter(([id]) => id === second)).toHaveLength(2);
+});
+
+it('only a successful Start Radio on the same song resets the native and web refusal', async () => {
+  await play(first);
+  notify('radioDenied', { radioDenied: true });
+  player().setAutoplay(true);
+  await player().startRadio(song(first));
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: false, radioDenied: true });
+  radio.mockResolvedValueOnce({ candidates: [{ track: song(third), isVideo: false }], seedIsVideo: false });
+  await player().startRadio(song(first));
+  expect(calls('load')).toHaveLength(1);
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: true, radioRevision: 1 });
+  notify('radioDenied', { radioDenied: true });
+  player().addToQueue([song(second)]);
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: true, radioRevision: 1 });
+  notify('radioDenied', { radioDenied: true, radioRevision: 1 });
+  player().addToQueue([song(first)]);
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: false, radioDenied: true, radioRevision: 1 });
+});

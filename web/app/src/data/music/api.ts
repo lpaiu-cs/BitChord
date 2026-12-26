@@ -1,5 +1,6 @@
 import type { YTMusic, YTNodes } from 'youtubei.js/web';
 import { config } from '@/config';
+import { isYouTubeAccessDenied } from '@/playback/youtube/access';
 import { searchYouTubeVideos, youtubeAlbum, youtubeHome, youtubePlaylist, youtubeRadio, youtubeShelves } from './youtube';
 import { youtubeSuggestions } from './youtubeMappers';
 import type { Candidate } from '@/playback/queue/builder';
@@ -458,7 +459,8 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
     const row = (panel.contents as unknown as Raw[]).find((raw) => panelCuts(raw).some((cut) => cut.video_id === videoId));
     const cut = row ? panelCandidate(row, false) : null;
     if (cut && cut.track.videoId !== videoId && !cut.isVideo) return cut.track;
-  } catch {
+  } catch (error) {
+    if (config.ios && isYouTubeAccessDenied(error)) throw error;
     // Fall through to the search.
   }
 
@@ -508,7 +510,8 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
         if (found && found.videoId !== videoId) return found;
       }
     }
-  } catch {
+  } catch (error) {
+    if (config.ios && isYouTubeAccessDenied(error)) throw error;
     // Give up: the video plays as itself.
   }
   return null;

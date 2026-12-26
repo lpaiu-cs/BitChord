@@ -309,6 +309,47 @@ final class NativeStreamResolverTests: XCTestCase {
         }
     }
 
+    func testPlayerAndRadioStopOnAccessErrorsInsideSuccessfulHTTPResponses() async throws {
+        let cases: [(Object, NativeStreamError)] = [
+            (["playabilityStatus": ["status": "UNPLAYABLE", "reason": "The page needs to be reloaded."]], .clientRejected),
+            (["playabilityStatus": ["status": "ERROR", "reason": "The following content is not available on this app"]], .clientRejected),
+            (["error": ["code": "401"]], .refused(401)),
+            (["error": ["status": "PERMISSION_DENIED"]], .refused(403)),
+            (["error": ["code": 429]], .refused(429)),
+            (["error": ["message": "Verify it's you"]], .verification),
+            (["playabilityStatus": ["status": "LOGIN_REQUIRED"]], .verification),
+            (["playabilityStatus": ["status": "ERROR", "reason": "Confirm you're not a bot"]], .botCheck)
+        ]
+        for (var body, expected) in cases {
+            // Without the refusal an empty mix would trigger a second /next.
+            body["contents"] = ["twoColumnWatchNextResults": Object()]
+            let data = try JSONSerialization.data(withJSONObject: body)
+            var calls: [String] = []
+            let subject = resolver { request in
+                calls.append(try XCTUnwrap(request.url?.lastPathComponent))
+                return (data, 200)
+            }
+            await expect(expected, from: subject)
+            do {
+                _ = try await subject.radio(videoId: video)
+                XCTFail("Ignored a radio refusal")
+            } catch { XCTAssertEqual(error as? NativeStreamError, expected) }
+            XCTAssertEqual(calls, ["player", "next"])
+        }
+    }
+
+    func testEmptyMixWithoutRefusalStillLooksUpRelatedVideos() async throws {
+        var calls = 0
+        let data = try JSONSerialization.data(withJSONObject: ["contents": ["twoColumnWatchNextResults": Object()]])
+        let subject = resolver { _ in
+            calls += 1
+            return (data, 200)
+        }
+        let rows = try await subject.radio(videoId: video)
+        XCTAssertTrue(rows.isEmpty)
+        XCTAssertEqual(calls, 2)
+    }
+
     func testTwoListenersShareOneLookupButCancellationIsIndependent() async throws {
         var calls = 0
         let response = try player(["adaptiveFormats": [["url": file, "mimeType": "audio/mp4; codecs=mp4a"]]])

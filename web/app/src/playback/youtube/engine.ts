@@ -6,6 +6,7 @@ import shaka from 'shaka-player/dist/shaka-player.compiled';
 import { Constants, Utils, YT, type Innertube } from 'youtubei.js/web';
 import { timed, trackLog } from '../trackLog';
 import { botguard } from './botguard';
+import { isYouTubeAccessDenied } from './access';
 import { config } from '@/config';
 import { confirmedYtIdentity, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { isLossless, summary } from '@/addons/format';
@@ -298,8 +299,7 @@ export class YouTubeEngine {
         rebufferingGoal: config.ios ? 0 : 0.01,
         bufferBehind: 30,
         retryParameters: { maxAttempts: 1, baseDelay: 1000, backoffFactor: 1, fuzzFactor: 0.5, timeout: 30_000 },
-        // A refusal is handled by moving to the next client (onShakaError);
-        // retrying it would only collect more 403s.
+        // Let onShakaError handle refusals without Shaka retrying them.
         failureCallback: (error: shaka.util.Error) => {
           if (!isRefusal(error)) player.retryStreaming(RETRY_STREAMING_SECONDS);
         },
@@ -474,7 +474,7 @@ export class YouTubeEngine {
         try {
           resolved = await timed('player request', videoId, () => resolvePlayer(yt, videoId, skip, signed));
         } catch (error) {
-          if (error instanceof VerificationRequiredError) throw error;
+          if (error instanceof VerificationRequiredError || (config.ios && isYouTubeAccessDenied(error))) throw error;
           if (premiumRoute) {
             leavePremiumRoute(describe(error));
             attempt = -1;
@@ -537,6 +537,9 @@ export class YouTubeEngine {
             await player?.unload(false);
             this.checkCurrent(generation);
             if (error instanceof MediaAccessError || error instanceof NativePlaybackError) throw error;
+            if (isYouTubeAccessDenied(error) || (error instanceof shaka.util.Error && isRefusal(error))) {
+              throw new MediaAccessError('Couldn’t load the audio. YouTube declined the request. Try again later.');
+            }
           }
           lastError = error;
           // A response asked for ahead of time may have gone stale (its URL is
@@ -1274,15 +1277,20 @@ export class YouTubeEngine {
   }
 
   /**
-   * After the track started: if googlevideo refused this client (HTTP 401/403,
-   * or stream protection saying a token is required), exclude it and pick the
-   * track up on the next client where it stopped. Anything else is the
-   * server's pacing or a transient failure, which the failure callback retries.
+   * Stop on access refusals on iOS. Other players can move to the next
+   * client. Ordinary streaming interruptions use the failure callback.
    */
   private onShakaError(error: shaka.util.Error) {
     if (this.addonPlaying) return this.recoverAddon(error);
     const current = this.current;
     const line = `Shaka error ${error.code} (severity ${error.severity}): ${describe(error)}`;
+    if (config.ios && isRefusal(error)) {
+      if (this.loading || !current) return;
+      const position = this.audio.currentTime;
+      void this.stop();
+      this.onFatal(current.videoId, 'YouTube declined the audio request. Try again later.', false, position);
+      return;
+    }
     if (config.ios && error.code === shaka.util.Error.Code.VIDEO_ERROR) return this.recoverPlainFile(line);
     if (!isRefusal(error)) {
       trackLog.d(line, current?.videoId ?? null);
@@ -1358,7 +1366,7 @@ export class YouTubeEngine {
       } catch (error) {
         if (error instanceof SupersededError || generation !== this.generation) return;
         failure = error;
-        if (error instanceof UnplayableError || error instanceof VerificationRequiredError || error instanceof MediaAccessError) break;
+        if (error instanceof UnplayableError || isYouTubeAccessDenied(error)) break;
         trackLog.w(`fresh URL attempt ${attempt + 1} of ${PLAIN_FILE_RELOAD_PAUSES_MS.length} failed: ${describe(error)}`, videoId);
       }
     }
@@ -1441,8 +1449,9 @@ function plainAudioFormat(info: YT.VideoInfo) {
 
 /** googlevideo saying no to this client, as opposed to pacing or a network blip. */
 function isRefusal(error: shaka.util.Error): boolean {
+  if (config.ios && isYouTubeAccessDenied(error)) return true;
   const status = error.data?.[1];
-  if (error.code === shaka.util.Error.Code.BAD_HTTP_STATUS && (status === 401 || status === 403)) return true;
+  if (error.code === shaka.util.Error.Code.BAD_HTTP_STATUS && (status === 401 || status === 403 || (config.ios && status === 429))) return true;
   // The adapter's "Server streaming error": stream protection status 3, a token is required.
   return error.code === shaka.util.Error.Code.HTTP_ERROR && error.data?.[0] === 'Server streaming error';
 }
