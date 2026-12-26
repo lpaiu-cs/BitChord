@@ -8,9 +8,9 @@ const recordShareState = vi.fn();
 let owner: string | null = null;
 const config = { ios: false };
 vi.mock('@/config', () => ({ config }));
-vi.mock('@/data/music/deviceHistory', () => ({ recordShareState, playReceipt: () => 'play-receipt' }));
+vi.mock('@/data/music/deviceHistory', () => ({ recordShareState }));
 const ended = new Set<() => void>();
-const audio = { currentTime: 0 };
+const audio = { currentTime: 0, loading: false };
 const player = create<{ nowPlaying: { videoId: string } | null; status: string }>()(() => ({ nowPlaying: null, status: 'idle' }));
 const playbackTracking = {
   videostatsPlaybackUrl: { baseUrl: 'https://s.youtube.com/api/stats/playback' },
@@ -22,8 +22,9 @@ const pingBody = vi.fn(() => '');
 
 vi.mock('@/state/player', () => ({
   usePlayer: player,
+  currentPlayId: () => 'play-receipt',
   getAudio: () => audio,
-  getShownPlayhead: () => ({ sec: audio.currentTime, paused: player.getState().status !== 'playing' }),
+  getShownPlayhead: () => audio.loading ? null : ({ sec: audio.currentTime, paused: player.getState().status !== 'playing' }),
   onTrackEnded: (listener: () => void) => {
     ended.add(listener);
     return () => ended.delete(listener);
@@ -65,6 +66,7 @@ describe('history reporting', () => {
     useHistorySettings.getState().setShare(true);
     recordShareState.mockClear();
     audio.currentTime = 0;
+    audio.loading = false;
     execute.mockReset();
     pingStatus.mockReset();
     pingBody.mockReset();
@@ -126,6 +128,18 @@ describe('history reporting', () => {
       ended.forEach((listener) => listener());
       await vi.advanceTimersByTimeAsync(0);
       expect(owners).toEqual(['listener', 'listener', 'listener']);
+    });
+
+    it('does not adopt another account while waiting for the native clock', async () => {
+      audio.loading = true;
+      start();
+      await tick(0);
+      owner = 'other';
+      audio.loading = false;
+      await tick(10);
+      await tick(15);
+      expect(execute).not.toHaveBeenCalled();
+      expect(pings).toEqual([]);
     });
 
     it('never submits guest playback retroactively when the listener signs in', async () => {

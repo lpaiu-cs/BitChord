@@ -5,9 +5,9 @@ import { getBridge } from '@/extension/bridge';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { confirmedYtIdentity, ensureYtAuth } from '@/extension/useYtAuth';
 import { config } from '@/config';
-import { playReceipt, recordShareState, type ShareState } from '@/data/music/deviceHistory';
+import { recordShareState, type ShareState } from '@/data/music/deviceHistory';
 import { queryClient } from '@/lib/queryClient';
-import { getAudio, getShownPlayhead, onTrackEnded, usePlayer } from '@/state/player';
+import { currentPlayId, getAudio, getShownPlayhead, onTrackEnded, usePlayer } from '@/state/player';
 import { isYouTubeAccessDenied, YouTubeAccessError } from './youtube/access';
 import { getSignedInnertube } from './youtube/innertube';
 import { trackLog } from './trackLog';
@@ -49,10 +49,10 @@ interface Tracking {
 
 interface Play {
   videoId: string;
+  playId?: string;
   refused?: boolean;
   ios?: {
     owner: string;
-    receipt?: string;
     start: number;
     last: number;
     at: number;
@@ -77,7 +77,7 @@ function outcome(target: Play, state: ShareState) {
   // A late refusal still applies to the profile after a track transition.
   if (state === 'declined') declined.add(target.ios.owner);
   if (target.refused || !useHistorySettings.getState().share) return;
-  recordShareState(target.ios.owner, target.videoId, state, target.ios.receipt);
+  recordShareState(target.ios.owner, target.videoId, state, target.playId);
 }
 
 interface Session extends Play {
@@ -296,27 +296,27 @@ function close(): void {
 function observeIos(videoId: string, playing: boolean, paused: boolean) {
   const head = getShownPlayhead();
   const now = performance.now();
-  const moving = playing && !!head && !head.paused;
+  const moving = playing && !!head && !head.paused && Number.isFinite(head.sec) && head.sec >= 0;
   if (!play) {
-    if (!moving || !VIDEO_ID.test(videoId) || !head || !Number.isFinite(head.sec)) return;
+    // Bind the profile when playback starts, even if the engine has not
+    // exposed its new clock. Start measuring only at the first valid sample.
+    if (!playing || !VIDEO_ID.test(videoId)) return;
+    const playId = currentPlayId();
     const owner = confirmedYtIdentity();
     if (!owner || owner === 'anonymous' || !extensionSupportsStats() || !useHistorySettings.getState().share) {
-      play = { videoId, refused: true };
+      play = { videoId, playId, refused: true };
       return;
     }
-    play = { videoId, ios: { owner, start: head.sec, last: head.sec, elapsed: 0, at: now, moving, opening: false } };
-    const event = usePlayer.getState();
-    const held = play;
-    // The device history observer may run after this one in the same
-    // notification. Never infer a receipt later from the track ID.
-    queueMicrotask(() => {
-      if (!held.ios) return;
-      held.ios.receipt = playReceipt(event);
-      if (declined.has(owner)) {
+    const start = moving ? head.sec : 0;
+    play = { videoId, playId, ios: { owner, start, last: start, elapsed: 0, at: now, moving, opening: false } };
+    if (declined.has(owner)) {
+      const held = play;
+      // Let the history subscriber finish recording this start first.
+      queueMicrotask(() => {
         outcome(held, 'declined');
         held.refused = true;
-      }
-    });
+      });
+    }
     return;
   }
   const ios = play.ios;
@@ -356,7 +356,7 @@ function observeIos(videoId: string, playing: boolean, paused: boolean) {
 function sample(): void {
   const { nowPlaying, status } = usePlayer.getState();
   const videoId = nowPlaying?.videoId ?? null;
-  if (play && play.videoId !== videoId) close();
+  if (play && (play.videoId !== videoId || (config.ios && play.playId !== currentPlayId()))) close();
   if (!videoId || play?.refused) return;
   if (config.ios) return observeIos(videoId, status === 'playing', status === 'paused');
   const session = activeSession();

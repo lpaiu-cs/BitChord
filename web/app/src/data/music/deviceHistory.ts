@@ -107,18 +107,9 @@ function edit(change: (history: DeviceHistory) => DeviceHistory) {
   }
 }
 
-// Both playback observers receive the same Zustand state object for one
-// transition. Link that exact event to a successful write, regardless of
-// subscription order. The weak keys do not retain player or queue snapshots.
-const playEvents = new WeakMap<object, string>();
-let nextReceipt = 0;
-export function playReceipt(event: object) {
-  return playEvents.get(event);
-}
-
 // AVPlayer can return many entries after WebKit restarts. Merge the whole
 // batch (oldest first) in memory, then publish and write the profile once.
-export function recordPlays(plays: Track[], event?: object): boolean {
+export function recordPlays(plays: Track[], playId?: string): boolean {
   const counts = new Map<string, number>();
   const recent: Track[] = [];
   for (let i = plays.length - 1; i >= 0; i--) {
@@ -157,10 +148,8 @@ export function recordPlays(plays: Track[], event?: object): boolean {
     // Only an actual live start can own a report. Never use a restored
     // row, an earlier listen, or a delayed batch of detached queue entries.
     const current = plays.at(-1);
-    if (event && current && current.videoId === recent[0]?.videoId && retained.has(current.videoId)) {
-      const receipt = String(++nextReceipt);
-      receipts[current.videoId] = receipt;
-      playEvents.set(event, receipt);
+    if (playId && current && isHistoryTrack(current) && retained.has(current.videoId)) {
+      receipts[current.videoId] = playId;
     }
     return { ...h, tracks, listening, related, receipts, watchMatches: h.watchMatches?.filter((id) => retained.has(id)) };
   });

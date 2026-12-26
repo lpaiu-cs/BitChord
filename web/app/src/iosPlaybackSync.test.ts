@@ -22,6 +22,7 @@ vi.mock('@/config', () => ({ config: { ios: true } }));
 vi.mock('@/data/music/deviceHistory', () => ({ recordPlays, recordSustainedPlay }));
 vi.mock('@/state/player', () => ({
   reconnectIosAudio, confirmIosProfile, acknowledgeIosPlay,
+  currentPlayId: () => 'live-play',
   getCanonicalOrder: () => null,
   getShownPlayhead: playhead,
   restoreLastPlayback: (args: { track: unknown; positionSec: number }) => restoreLastPlayback(args),
@@ -97,7 +98,7 @@ it('records only a playing entry and does not count a resume or a prefetched que
   expect(recordPlays).toHaveBeenCalledTimes(1);
   expect(acknowledgeIosPlay).toHaveBeenCalledExactlyOnceWith(queue[5]!.entryId);
   expect(recordPlays).toHaveBeenCalledWith([expect.objectContaining({ videoId: queue[5]!.track.videoId })],
-    expect.objectContaining({ status: 'playing' }));
+    'live-play');
 });
 
 it('only credits sustained progress once, excluding the restored position, scrubs, and pauses', () => {
@@ -225,7 +226,7 @@ describe('native listening history after WebKit reconnects', () => {
     await rejoin(indexes);
     expect(recordPlays).not.toHaveBeenCalled();
     confirm('profile');
-    expect(recordPlays).toHaveBeenCalledExactlyOnceWith(indexes.map((i) => queue[i]!.track));
+    expect(recordPlays).toHaveBeenCalledExactlyOnceWith(indexes.map((i) => queue[i]!.track), undefined);
   });
 
   it.each([true, false])('records the live song only once when playing resumes before identity confirmation = %s', async (early) => {

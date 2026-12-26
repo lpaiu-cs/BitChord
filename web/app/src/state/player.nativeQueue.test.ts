@@ -9,12 +9,12 @@ const { guest, account, radio, audioVersion } = vi.hoisted(() => ({
 }));
 vi.mock('@/config', () => ({ config: { ios: true, standalone: true } }));
 vi.mock('@/extension/useExtension', () => ({ extensionQueryKey: ['extension', 'detect'] }));
-vi.mock('@/extension/useYtAuth', () => ({ confirmedYtIdentity: () => 'profile', ytAuthSnapshot: () => ({ signedIn: true, active: { id: 'channel', profileId: 'account' } }) }));
+vi.mock('@/extension/useYtAuth', () => ({ ytAuthQueryKey: ['yt', 'auth'], confirmedYtIdentity: () => 'profile', ytAuthSnapshot: () => ({ signedIn: true, active: { id: 'channel', profileId: 'account' } }) }));
 vi.mock('@/data/music/api', () => ({ fetchRadio: radio, fetchAudioVersion: audioVersion }));
 vi.mock('@/playback/youtube/videoDeck', () => ({ followVideo() {} }));
 vi.mock('@/playback/youtube/innertube', () => ({ getInnertube: guest, getSignedInnertube: account }));
 vi.mock('@/playback/youtube/botguard', () => ({ botguard: {} }));
-vi.mock('youtubei.js/web', () => ({ Utils: {}, YT: {} }));
+vi.mock('youtubei.js/web', () => ({ Utils: {}, YT: {}, Constants: { CLIENTS: { YTMUSIC: { VERSION: '1.0' } } } }));
 vi.mock('shaka-player/dist/shaka-player.compiled', () => ({ default: { util: { Error: class extends Error {} } } }));
 
 // Keep the real store, engine and event adapter. Only the iOS messages and
@@ -82,6 +82,60 @@ async function play(...ids: string[]) {
   notify('playing');
   await vi.waitFor(() => expect(player().nowPlaying?.format).toBe('HLS AAC direct'));
 }
+
+it('pairs the live iOS history row with a report that starts after native loading resolves', async () => {
+  const { act, createElement } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { queryClient } = await import('@/lib/queryClient');
+  const { useIosPlaybackSync } = await import('@/iosPlaybackSync');
+  const { startHistoryReporting } = await import('@/playback/historyReporting');
+  const call = vi.fn(async () => ({ status: 204, body: '', bodyEncoding: 'text' }));
+  queryClient.setQueryData(['extension', 'detect'], { info: { capabilities: ['yt.stats'] }, bridge: { call } });
+  const execute = vi.fn(async () => ({ data: { playbackTracking: {
+    videostatsPlaybackUrl: { baseUrl: 'https://s.youtube.com/api/stats/playback' },
+  } } }));
+  account.mockResolvedValue({ session: { player: { signature_timestamp: 1 }, context: { client: {} } }, actions: { execute } });
+  const saved = () => JSON.parse(localStorage.getItem('bitchord:ios:history:profile') ?? '{}').listening?.[first];
+  await start(first, first);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('div'));
+  vi.useFakeTimers();
+  const stop = startHistoryReporting();
+  try {
+    act(() => root.render(createElement(() => (useIosPlaybackSync(), null))));
+    notify('ready');
+    notify('playing');
+    expect(state.getShownPlayhead()).toBeNull();
+    expect(saved()).toMatchObject({ count: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.getShownPlayhead()?.paused).toBe(false);
+    const advance = async (position: number) => {
+      notify('time', { position });
+      await vi.advanceTimersByTimeAsync(5000);
+    };
+    await advance(5);
+    expect(execute).not.toHaveBeenCalled();
+    await advance(10);
+    expect(call).toHaveBeenCalledOnce();
+    expect(saved()).toMatchObject({ count: 1, shareState: 'sent' });
+    const playId = state.currentPlayId();
+    notify('pause', { paused: true, position: 11 });
+    notify('playing', { position: 11 });
+    expect(state.currentPlayId()).toBe(playId);
+    expect(saved().count).toBe(1);
+    const replay = { ...rows()[0], sequence: 1, reason: 'repeat' };
+    notify('transition', replay);
+    notify('playing', replay);
+    expect(state.currentPlayId()).not.toBe(playId);
+    expect(saved().count).toBe(2);
+    expect(saved().shareState).toBeUndefined();
+  } finally {
+    stop();
+    act(() => root.unmount());
+    vi.useRealTimers();
+    account.mockClear();
+  }
+});
 
 it('loads by ID and sends the ordered queue before readiness, including subsequent edits and rapid skips', async () => {
   await start(first, second);
