@@ -156,6 +156,22 @@ export function recordPlays(plays: Track[], playId?: string): boolean {
   return recorded;
 }
 
+/** A loop of one queue entry is still a single local listen. Only its
+ * latest reporting attempt may update that row, even if a prior one is
+ * still in flight. A missing receipt means there was no live row to update. */
+export function repeatPlay(videoId: string, previous: string, current: string) {
+  edit((h) => {
+    const stats = h.listening?.[videoId];
+    if (!h.enabled || !stats || h.receipts?.[videoId] !== previous) return h;
+    const next = { ...stats };
+    delete next.shareState;
+    return {
+      ...h, receipts: { ...h.receipts, [videoId]: current },
+      listening: { ...h.listening, [videoId]: next },
+    };
+  });
+}
+
 /** A late result may belong to a previous queue item. Never update a
  * newer listen of the same track, even after a clear and re-add. */
 export function recordShareState(owner: string, videoId: string, state: ShareState, receipt: string | undefined) {

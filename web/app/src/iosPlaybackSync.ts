@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { config } from '@/config';
 import { restoreIosSleepTimer } from '@/playback/sleepTimer';
-import { recordPlays, recordSustainedPlay } from '@/data/music/deviceHistory';
+import { recordPlays, recordSustainedPlay, repeatPlay } from '@/data/music/deviceHistory';
 import { isPlaylistBrowseId } from '@/data/music/library';
 import { confirmedYtIdentity, ytAuthQueryKey } from '@/extension/useYtAuth';
 import { extensionQueryKey } from '@/extension/useExtension';
@@ -200,8 +200,15 @@ export function useIosPlaybackSync(): void {
       const entry = s.queue[s.index];
       const now = s.nowPlaying;
       const playId = currentPlayId();
-      if (s.status === 'playing' && entry && now?.videoId === entry.track.videoId &&
-          (entry.entryId !== heardEntry || playId !== heardPlay) && now.title) {
+      const audible = s.status === 'playing' && entry && now?.videoId === entry.track.videoId && !!now.title;
+      if (audible && entry.entryId === heardEntry && heardPlay && playId !== heardPlay) {
+        // AVPlayer counts consecutive loops of a queue slot once. Rotate
+        // only its delivery receipt, including a start awaiting identity.
+        const waiting = pending.at(-1);
+        if (waiting?.playId === heardPlay) waiting.playId = playId;
+        else repeatPlay(now.videoId, heardPlay, playId);
+        heardPlay = playId;
+      } else if (audible && entry.entryId !== heardEntry) {
         heardEntry = entry.entryId;
         heardPlay = playId;
         sample = undefined;

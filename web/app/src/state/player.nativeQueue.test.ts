@@ -127,6 +127,20 @@ it('pairs the live iOS history row with a report that starts after native loadin
     notify('transition', replay);
     notify('playing', replay);
     expect(state.currentPlayId()).not.toBe(playId);
+    expect(saved().count).toBe(1);
+    expect(saved().shareState).toBeUndefined();
+    const { recordShareState } = await import('@/data/music/deviceHistory');
+    recordShareState('profile', first, 'failed', playId);
+    expect(saved().shareState).toBeUndefined();
+    for (const position of [5, 10]) {
+      notify('time', { ...replay, position });
+      await vi.advanceTimersByTimeAsync(5000);
+    }
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(saved()).toMatchObject({ count: 1, shareState: 'sent' });
+    const next = { ...rows()[1], sequence: 2, reason: 'next' };
+    notify('transition', next);
+    notify('playing', next);
     expect(saved().count).toBe(2);
     expect(saved().shareState).toBeUndefined();
   } finally {
