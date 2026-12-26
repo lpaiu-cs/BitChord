@@ -22,3 +22,9 @@ export function isLibrarySection(value: string): value is LibrarySection {
 
 /** YouTube's "Liked Music" auto-playlist. */
 export const LIKED_MUSIC_PLAYLIST = 'LM';
+
+// YouTube Music can label a playlist as a video when pageType is missing.
+// An actual eleven-character video ID may also happen to begin with VL.
+export function isPlaylistBrowseId(id: string): boolean {
+  return id.length !== 11 && /^VL[\w-]+$/.test(id);
+}

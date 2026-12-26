@@ -1,4 +1,5 @@
 import type { YTMusic, YTNodes } from 'youtubei.js/web';
+import { isPlaylistBrowseId } from './library';
 import type {
   AlbumPage,
   AlbumRef,
@@ -64,6 +65,7 @@ function artistsOf(list: { name: string; channel_id?: string | undefined }[] | u
 }
 
 function kindOf(itemType: string | undefined, id: string | undefined): ItemKind {
+  if (id && isPlaylistBrowseId(id)) return 'playlist';
   switch (itemType) {
     case 'song':
       return 'song';
@@ -149,6 +151,7 @@ export function mapItem(node: unknown): MusicItem | null {
 export function mapTrack(node: unknown): Track | null {
   const n = node as YTNodes.MusicResponsiveListItem;
   if ((n as unknown as AnyNode)?.type !== 'MusicResponsiveListItem' || !n.id) return null;
+  if (isPlaylistBrowseId(n.id)) return null;
   if (n.item_type && n.item_type !== 'song' && n.item_type !== 'video') return null;
   const index = Number.parseInt(text(n.index), 10);
   const plays = n.flex_columns

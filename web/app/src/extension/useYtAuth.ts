@@ -14,6 +14,7 @@ import { extensionQueryKey, useExtension } from './useExtension';
  */
 
 export const ytAuthQueryKey = ['yt', 'auth'] as const;
+export const accountHomeKey = ['ios-account-home'] as const;
 
 const SIGNED_OUT: YtAuthState = { browserSignedIn: false, connected: true, signedIn: false, accounts: [], active: null, problem: null };
 
@@ -79,6 +80,8 @@ function adopt(state: YtAuthState): void {
   queryClient.setQueryData(ytAuthQueryKey, state);
   const identity = identityOf(state);
   if (lastIdentity !== null && identity !== lastIdentity) {
+    // Drop the signed feed and its continuation without refetching the old channel.
+    if (config.ios) queryClient.removeQueries({ queryKey: accountHomeKey });
     // Loaded on demand: the resolver pulls in BotGuard, which the shell shouldn't.
     void import('@/playback/youtube/resolver').then((m) => m.onSessionChanged());
   }
@@ -110,7 +113,8 @@ export async function ensureYtAuth(): Promise<YtAuthState> {
 export type YtAuthStatus =
   | { state: 'checking' }
   | { state: 'unavailable' }
-  | { state: 'ready'; auth: YtAuthState; confirmedIdentity: string | null; signedSession: number | null };
+  | { state: 'ready'; auth: YtAuthState; confirmedIdentity: string | null; signedSession: number | null;
+      refreshing: boolean; failed: boolean };
 
 export function useYtAuth(): YtAuthStatus {
   const extension = useExtension();
@@ -140,7 +144,8 @@ export function useYtAuth(): YtAuthStatus {
   // omitted the stable identity needed for persistent device history.
   const signedSession = query.isSuccess && query.fetchStatus === 'idle' && auth.signedIn && auth.active && !auth.problem
     ? query.dataUpdatedAt : null;
-  return { state: 'ready', auth, confirmedIdentity: confirmedIdentity(query), signedSession };
+  return { state: 'ready', auth, confirmedIdentity: confirmedIdentity(query), signedSession,
+    refreshing: query.fetchStatus !== 'idle', failed: query.isError };
 }
 
 /** Switches the channel requests act as. */

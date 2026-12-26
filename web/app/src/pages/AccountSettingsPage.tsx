@@ -20,7 +20,7 @@ function DeviceHistorySetting() {
   return (
     <Toggle
       label="Keep history on this device"
-      detail={ready ? 'Save the last 200 songs with play counts, 200 ratings and 12 searches for this profile. Home looks up favorite artists on YouTube without signing in. Turning this off keeps existing entries and pauses personalized picks.'
+      detail={ready ? 'Save up to 200 songs with play counts, 200 ratings and 12 searches for this profile. If YouTube Music is unavailable, Home uses this history and public artist searches. Turning this off pauses local picks and keeps existing entries. YouTube Music recommendations are independent.'
         : 'History is unavailable until your profile is confirmed.'}
       icon={<History size={18} />}
       checked={ready && enabled}
