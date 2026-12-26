@@ -157,7 +157,11 @@ final class NativeQueueTests: XCTestCase {
             }
             try player.handle(["action": "load", "id": "session", "entryId": first.id,
                                "videoId": first.video, "autoplay": true])
-            try await fixture.waitFor { fixture.events.last?["event"] as? String == (succeeds ? "playing" : "error") }
+            // A clock tick can immediately follow the playing event.
+            try await fixture.waitFor {
+                fixture.events.contains { $0["event"] as? String == (succeeds ? "playing" : "error") }
+            }
+            XCTAssertFalse(fixture.events.contains { $0["event"] as? String == (succeeds ? "error" : "playing") })
             XCTAssertEqual(fixture.requests, [first.video])
             XCTAssertEqual(fixture.activations, 2)
             XCTAssertEqual(fixture.items.count, 1)
