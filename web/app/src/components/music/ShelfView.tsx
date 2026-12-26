@@ -164,15 +164,18 @@ export function TrackShelf({
   to,
   tracks,
   source,
+  detail,
 }: {
   title: string;
   to?: string | null;
   tracks: Track[];
   source: QueueSource;
+  detail?: string;
 }) {
   return (
     <section className={shelfSection} aria-label={title}>
-      <ShelfTitle title={title} to={to} />
+      <ShelfTitle title={title} to={to} className={detail ? 'mx-(--body-gutter)' : undefined} />
+      {detail && <p className="mx-(--body-gutter) mt-0.5 mb-3 truncate type-callout text-secondary">{detail}</p>}
       <ShelfScroller key={tracks.length} kind="tracks">
         {tracks.map((track, i) => (
           <li key={track.videoId}>

@@ -1,10 +1,15 @@
-import { useEffect, useRef } from 'react';
+import { useQueries } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PageHeader } from '@/components/PageHeader';
 import { Shelves, TrackShelf } from '@/components/music/ShelfView';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import { config } from '@/config';
 import { useDeviceHistory } from '@/data/music/deviceHistory';
+import { discoveryArtists, discoverTracks, listeningProfile } from '@/data/music/recommendations';
+import { searchYouTubeVideos } from '@/data/music/youtube';
+import { SearchConnectionError } from '@/playback/youtube/innertube';
+import { usePlayer } from '@/state/player';
 import type { Track } from '@/data/music/types';
 import { HomeSkeleton } from '@/skeletons/PageSkeletons';
 import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
@@ -31,17 +36,87 @@ export default function HomePage() {
 }
 
 function DeviceHome() {
-  const { tracks } = useDeviceHistory();
-  return <HomeFeed recent={tracks.slice(0, RECENT_LIMIT)} />;
+  const { tracks, enabled, checking, listening, related, ratings } = useDeviceHistory();
+  const profile = useMemo(() => listeningProfile(enabled ? tracks : [], listening, Date.now(), ratings),
+    [enabled, tracks, listening, ratings]);
+  // Give the local bridge a moment to identify the profile before starting
+  // public playlist requests. A slow account check must not block browsing.
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    if (!checking) {
+      setWaited(false);
+      return;
+    }
+    const timer = setTimeout(() => setWaited(true), 600);
+    return () => clearTimeout(timer);
+  }, [checking]);
+  if (checking && !waited) return <HomeSkeleton />;
+  const personal = enabled && (profile.favorites.length > 0 || profile.replay.length > 0 || !!related?.length);
+  return (
+    <HomeFeed recent={tracks.slice(0, RECENT_LIMIT)} personal={personal}>
+      {personal && <DevicePicks profile={profile} related={related} />}
+    </HomeFeed>
+  );
+}
+
+function DevicePicks({ profile, related }: {
+  profile: ReturnType<typeof listeningProfile>;
+  related: ReturnType<typeof useDeviceHistory>['related'];
+}) {
+  const artists = discoveryArtists(profile);
+  const busy = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
+  // Public artist names only. No signed search, track IDs, counters or
+  // account history. A slow or failed artist never holds back another one.
+  const searches = useQueries({
+    queries: artists.map((artist) => ({
+      // The account cache resets on channel switches. These results are
+      // public and should never re-run an old profile's query on sign-out.
+      queryKey: ['public', 'home-artist', artist],
+      queryFn: async () => (await searchYouTubeVideos(artist + ' official audio')).data,
+      // Loading a song toggles busy. Never turn the next play or a remount
+      // into an implicit retry of a refused request.
+      enabled: (q: { state: { error: unknown } }) => q.state.error ? q.state.error instanceof SearchConnectionError : !busy,
+      staleTime: 30 * 60_000,
+      gcTime: 30 * 60_000,
+      networkMode: 'always' as const,
+      retry: false,
+      retryOnMount: false,
+      refetchOnReconnect: (q: { state: { error: unknown } }) => !busy && q.state.error instanceof SearchConnectionError,
+    })),
+  });
+  const discoveries = discoverTracks(profile, searches.map(({ data }, i) => ({ artist: artists[i]!, tracks: data ?? [] })), related);
+  const inspiration = artists.filter((_, i) => searches[i]?.data?.some((song) => discoveries.some((t) => t.videoId === song.videoId)));
+  const failed = searches.filter((q) => q.isError);
+  const loading = searches.some((q) => q.isFetching);
+  return (
+    <>
+      {discoveries.length > 0 ? (
+        <TrackShelf title="For You" tracks={discoveries} source={{ type: 'home', title: 'For You' }}
+          detail={inspiration.length ? 'Inspired by ' + inspiration.join(' and ') : 'From your recent listening'} />
+      ) : loading ? <ShelfSkeleton kind="tracks" /> : failed.length > 0 ? (
+        <div className="mx-(--body-gutter) mt-5 flex items-center justify-between gap-3 type-callout text-secondary">
+          <span>Couldn’t load new picks.</span>
+          <button className="min-h-11 type-callout-emphasized text-key" onClick={() => failed.forEach((q) => void q.refetch())}>
+            Try Again
+          </button>
+        </div>
+      ) : null}
+      {profile.replay.length > 0 && (
+        <TrackShelf title="Listen Again" tracks={profile.replay} source={{ type: 'home', title: 'Listen Again' }} />
+      )}
+    </>
+  );
 }
 
 function MusicHome() {
   return <HomeFeed recent={useRecentlyPlayed()} />;
 }
 
-function HomeFeed({ recent }: { recent: Track[] }) {
+function HomeFeed({ recent, personal = false, children }: { recent: Track[]; personal?: boolean; children?: ReactNode }) {
   const { missing } = useYouTubeReady();
-  const home = useHome();
+  const [expanded, setExpanded] = useState(false);
+  const browse = !personal || expanded;
+  const home = useHome(browse);
   const sentinel = useRef<HTMLDivElement>(null);
 
   // Loads the next shelves before the bottom comes into view; after a failed
@@ -59,7 +134,7 @@ function HomeFeed({ recent }: { recent: Track[] }) {
     return () => observer.disconnect();
   }, [home.hasNextPage, home.isFetchingNextPage, home.isFetchNextPageError, home.fetchNextPage]);
 
-  if (missing) {
+  if (missing && !config.ios) {
     return (
       <>
         <PageHeader title="Home" />
@@ -76,9 +151,15 @@ function HomeFeed({ recent }: { recent: Track[] }) {
   return (
     <>
       <PageHeader title="Home" />
+      {children}
       {recent.length > 0 && <TrackShelf title={RECENT_TITLE} to="/library/recent" tracks={recent} source={RECENT_SOURCE} />}
-      {home.isError && !home.data && <LoadError error={home.error} onRetry={() => void home.refetch()} />}
-      <Shelves shelves={shelves} />
+      {!browse ? (
+        <button className="mx-(--body-gutter) mt-6 min-h-11 type-body-emphasized text-key" onClick={() => setExpanded(true)}>
+          Browse playlists
+        </button>
+      ) : home.isError && !home.data ? (
+        <LoadError error={home.error} onRetry={() => void home.refetch()} />
+      ) : home.data ? <Shelves shelves={shelves} /> : <ShelfSkeleton kind="square" />}
       <div ref={sentinel} />
       {home.isFetchingNextPage && <ShelfSkeleton kind="square" />}
       {home.isFetchNextPageError && <LoadMoreError onRetry={() => void home.fetchNextPage()} />}

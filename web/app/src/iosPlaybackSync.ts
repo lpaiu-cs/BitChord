@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { config } from '@/config';
 import { restoreIosSleepTimer } from '@/playback/sleepTimer';
-import { recordPlay } from '@/data/music/deviceHistory';
+import { recordPlays, recordSustainedPlay } from '@/data/music/deviceHistory';
 import { confirmedYtIdentity, ytAuthQueryKey } from '@/extension/useYtAuth';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
@@ -132,10 +132,12 @@ export function useIosPlaybackSync(): void {
     let lastProfile: string | undefined;
     let rejoined: RejoinedHistory | undefined;
     let heardEntry: string | undefined;
+    let sample: { owner: string; videoId: string; position?: number; heard: number } | undefined;
     const pending: Array<{ owner: string; id: string; track: RejoinedHistory['completed'][number] }> = [];
     const flush = (refresh = false) => {
       const identity = confirmedYtIdentity();
       if (!identity) return;
+      if (sample && sample.owner !== identity) sample = undefined;
       // A new session may belong to the same profile. Swift compares the
       // verified session too, so an ordinary refresh keeps its prepared item.
       if (refresh || identity !== lastProfile) confirmIosProfile(identity);
@@ -146,13 +148,8 @@ export function useIosPlaybackSync(): void {
         if (entry.owner === identity) tracks.push(entry.track);
         acknowledgeIosPlay(entry.id);
       }
-      if (!tracks.length) return;
-      // Device history stores each video once. Preserve its last position
-      // in the listening order without rewriting storage for each repeat.
-      const last = new Map(tracks.map((track, index) => [track.videoId, index]));
-      tracks.forEach((track, index) => {
-        if (last.get(track.videoId) === index) recordPlay(track);
-      });
+      const last = tracks.at(-1);
+      if (last && recordPlays(tracks)) sample = { owner: identity, videoId: last.videoId, heard: 0 };
     };
     const stopWaiting = queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated' || event.action.type !== 'success') return;
@@ -184,6 +181,7 @@ export function useIosPlaybackSync(): void {
       const now = s.nowPlaying;
       if (s.status === 'playing' && entry && now?.videoId === entry.track.videoId && entry.entryId !== heardEntry && now.title) {
         heardEntry = entry.entryId;
+        sample = undefined;
         const track = {
           ...entry.track, title: now.title, thumbnail: now.artworkUrl, durationSec: now.durationSec || null,
           artists: entry.track.artists.length || !now.artist ? entry.track.artists : [{ name: now.artist, id: null }],
@@ -197,6 +195,7 @@ export function useIosPlaybackSync(): void {
           flush();
         }
       }
+      if (sample && s.status !== 'playing') sample.position = undefined;
       if (s.queue !== prev.queue || s.index !== prev.index) {
         clearTimeout(queueTimer);
         queueTimer = setTimeout(saveQueue, QUEUE_DELAY_MS);
@@ -205,7 +204,23 @@ export function useIosPlaybackSync(): void {
       if (s.index !== prev.index || pausedChange) savePlace();
     });
     const placeTimer = setInterval(() => {
-      if (usePlayer.getState().status === 'playing') savePlace();
+      const state = usePlayer.getState();
+      if (state.status !== 'playing') return;
+      savePlace();
+      // Use the existing five-second checkpoint. Neither an initial resume
+      // position nor a scrub across a song counts as listening through it.
+      if (!sample || state.queue[state.index]?.entryId !== heardEntry || state.nowPlaying?.videoId !== sample.videoId) return;
+      const head = getShownPlayhead();
+      const position = head && !head.paused ? head.sec : undefined;
+      if (position !== undefined && sample.position !== undefined) {
+        const delta = position - sample.position;
+        if (delta > 0 && delta <= PLACE_INTERVAL_MS / 1000 + 1.5) sample.heard += delta;
+      }
+      sample.position = position;
+      if (sample.heard >= 30) {
+        recordSustainedPlay(sample.owner, sample.videoId);
+        sample = undefined;
+      }
     }, PLACE_INTERVAL_MS);
     const saveAll = () => {
       clearTimeout(queueTimer);

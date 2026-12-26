@@ -10,7 +10,8 @@ import { useEffect, useState } from 'react';
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { config } from '@/config';
 import { extensionQueryKey, useExtension } from '@/extension/useExtension';
-import { useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
+import { confirmedYtIdentity, useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
+import { rememberRating } from './deviceHistory';
 import { queryClient } from '@/lib/queryClient';
 import {
   addToPlaylist,
@@ -73,6 +74,9 @@ export const homeQuery = () =>
     initialPageParam: null as HomePageParam,
     getNextPageParam: (last) => last.next ?? undefined,
     staleTime: STALE,
+    // iOS fallback playlists already use independent, bounded requests.
+    // Don't repeat the entire batch on a denial or an empty response.
+    ...(config.ios ? { networkMode: 'always', retry: false, refetchOnReconnect: false } as const : {}),
   });
 
 interface PlaylistChunk {
@@ -152,9 +156,9 @@ export function useBrowse(link: BrowseLink) {
   const { ready } = useYouTubeReady();
   return useQuery({ ...browseQuery(link), enabled: ready });
 }
-export function useHome() {
+export function useHome(enabled = true) {
   const { ready } = useYouTubeReady();
-  return useInfiniteQuery({ ...homeQuery(), enabled: ready });
+  return useInfiniteQuery({ ...homeQuery(), enabled: (config.ios || ready) && enabled });
 }
 export function usePlaylist(id: string) {
   const { ready } = useYouTubeReady();
@@ -188,7 +192,7 @@ export function prefetchPageData(pathname: string): void {
   if (!detected?.info.capabilities.includes('yt')) return;
   const [, kind, id] = pathname.split('/');
   if (!id) {
-    if (kind === 'home') void queryClient.prefetchInfiniteQuery(homeQuery());
+    if (kind === 'home' && !config.ios) void queryClient.prefetchInfiniteQuery(homeQuery());
     if (kind === 'new') void queryClient.prefetchQuery(exploreQuery());
     return;
   }
@@ -255,7 +259,11 @@ export function useSetLiked() {
     onMutate: ({ videoId, liked }) => {
       const previous = queryClient.getQueryData<LikeStatus>(likeKey(videoId));
       queryClient.setQueryData<LikeStatus>(likeKey(videoId), liked ? 'LIKE' : 'INDIFFERENT');
-      return { previous };
+      return { previous, owner: config.ios ? confirmedYtIdentity() : null };
+    },
+    onSuccess: (_, { videoId, liked }, context) => {
+      const rating = liked ? 'LIKE' : 'INDIFFERENT';
+      if (context?.owner && queryClient.getQueryData(likeKey(videoId)) === rating) rememberRating(context.owner, videoId, rating);
     },
     onError: (_error, { videoId }, context) => queryClient.setQueryData(likeKey(videoId), context?.previous),
     onSettled: () => {
@@ -273,7 +281,11 @@ export function useSetDisliked() {
     onMutate: ({ videoId, disliked }) => {
       const previous = queryClient.getQueryData<LikeStatus>(likeKey(videoId));
       queryClient.setQueryData<LikeStatus>(likeKey(videoId), disliked ? 'DISLIKE' : 'INDIFFERENT');
-      return { previous };
+      return { previous, owner: config.ios ? confirmedYtIdentity() : null };
+    },
+    onSuccess: (_, { videoId, disliked }, context) => {
+      const rating = disliked ? 'DISLIKE' : 'INDIFFERENT';
+      if (context?.owner && queryClient.getQueryData(likeKey(videoId)) === rating) rememberRating(context.owner, videoId, rating);
     },
     onError: (_error, { videoId }, context) => queryClient.setQueryData(likeKey(videoId), context?.previous),
     onSettled: () => {
