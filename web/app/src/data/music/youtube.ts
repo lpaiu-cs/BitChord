@@ -85,8 +85,8 @@ export function youtubeHome() {
   return youtubeShelves([['K-Pop', 'K-pop playlist'], ['Pop', 'pop hits playlist'], ['Indie', '한국 인디 플레이리스트']]);
 }
 
-export async function youtubeHistory(): Promise<Paged<Track[]>> {
-  const yt = await getDiscoveryClient('signed');
+export async function youtubeHistory(owner: string | null): Promise<Paged<Track[]>> {
+  const yt = await getDiscoveryClient('signed', owner);
   return mapPage(await yt.getHistory(), (page) => {
     const rows = youtubeTracks(page.sections.flatMap((section) => section.contents));
     return rows.length ? rows : youtubeTracks(page.videos);

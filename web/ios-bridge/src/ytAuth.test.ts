@@ -246,3 +246,30 @@ it('will not sign a history report for a different owner of the same channel slo
   expect(await activeIdentity(owner)).toBeNull();
   expect(await activeIdentity('')).toBeNull();
 });
+
+it('rejects a delayed history response when the device session changes before the cookie event', async () => {
+  let session = 'one';
+  setPlaybackSession({ session: async () => session, confirm: async () => true });
+  const state = await readProfile('0', null, '1111111111||');
+  const { ytFetch } = await import('../../extension/lib/ytFetch');
+  const first = vi.fn(async () => {
+    session = 'two';
+    return Response.json({ contents: ['private-row'] });
+  });
+  vi.stubGlobal('fetch', first);
+  await expect(ytFetch({ auth: true, method: 'POST', expectedProfileId: state.active!.profileId!,
+    url: 'https://www.youtube.com/youtubei/v1/browse', body: '{}' })).rejects.toThrow('session changed');
+  expect(first).toHaveBeenCalledOnce();
+});
+
+it('guards the temporary history viewer without a permanent profile', async () => {
+  let session = 'first';
+  setPlaybackSession({ session: async () => session, confirm: async () => true });
+  const state = await readProfile('0', null);
+  expect(state.active?.profileId).toBeNull();
+  const identity = await activeIdentity(null);
+  expect(await identity?.isCurrent?.()).toBe(true);
+  session = 'next';
+  expect(await identity?.isCurrent?.()).toBe(false);
+  expect(await activeIdentity(null)).toBeNull();
+});

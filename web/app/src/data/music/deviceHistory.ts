@@ -148,12 +148,21 @@ export function recordPlays(plays: Track[]): boolean {
   return recorded;
 }
 
-/** Late network responses must neither resurrect a cleared play nor update a different profile. */
-export function recordShareState(owner: string, videoId: string, state: ShareState) {
+// Capture the specific local occurrence before asynchronous delivery.
+export function playReceipt(owner: string, videoId: string): string | undefined {
+  if (owner === 'anonymous' || confirmedYtIdentity() !== owner) return;
+  const h = queryClient.getQueryData<DeviceHistory>([key(owner)]);
+  const stats = h?.listening?.[videoId];
+  if (h?.enabled && stats) return stats.lastPlayedAt + '/' + stats.count;
+}
+
+/** A late result may belong to a previous queue item. Never update a
+ * newer listen of the same track, even after a clear and re-add. */
+export function recordShareState(owner: string, videoId: string, state: ShareState, receipt: string | undefined) {
   if (owner === 'anonymous' || confirmedYtIdentity() !== owner) return;
   edit((h) => {
     const stats = h.listening?.[videoId];
-    if (!h.enabled || !stats || h.tracks[0]?.videoId !== videoId || stats.shareState === state) return h;
+    if (!h.enabled || !stats || !receipt || receipt !== playReceipt(owner, videoId) || stats.shareState === state) return h;
     return { ...h, listening: { ...h.listening, [videoId]: { ...stats, shareState: state } } };
   });
 }

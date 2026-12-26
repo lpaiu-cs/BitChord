@@ -8,7 +8,7 @@ const recordShareState = vi.fn();
 let owner: string | null = null;
 const config = { ios: false };
 vi.mock('@/config', () => ({ config }));
-vi.mock('@/data/music/deviceHistory', () => ({ recordShareState }));
+vi.mock('@/data/music/deviceHistory', () => ({ recordShareState, playReceipt: () => 'play-receipt' }));
 const ended = new Set<() => void>();
 const audio = { currentTime: 0 };
 const player = create<{ nowPlaying: { videoId: string } | null; status: string }>()(() => ({ nowPlaying: null, status: 'idle' }));
@@ -113,7 +113,7 @@ describe('history reporting', () => {
       expect(execute).not.toHaveBeenCalled();
       await tick(180);
       expect(playbacks()).toBe(1);
-      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'sent');
+      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'sent', 'play-receipt');
       for (const t of [185, 190, 195, 200, 205]) await tick(t);
       const first = new URL(pings[1]!).searchParams;
       expect([first.get('st'), first.get('et')]).toEqual(['175', '205']);
@@ -156,7 +156,7 @@ describe('history reporting', () => {
       await tick(5);
       await tick(10);
       expect(execute).toHaveBeenCalledOnce();
-      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'unavailable');
+      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'unavailable', 'play-receipt');
       expect(pings).toEqual([]);
     });
 
@@ -167,8 +167,32 @@ describe('history reporting', () => {
       player.setState({ status: 'paused' });
       player.setState({ status: 'playing' });
       await tick(10);
-      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'failed');
+      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'failed', 'play-receipt');
       expect(pings).toHaveLength(1);
+    });
+
+    it('blocks an owner even when the first denial arrives on a later track', async () => {
+      owner = 'late-refusal';
+      let finish!: (status: number) => void;
+      pingStatus.mockReturnValueOnce(new Promise((ok) => { finish = ok; }));
+      start();
+      await tick(5);
+      start('lmnopqrstuv');
+      finish(403);
+      await tick(10);
+      await tick(15);
+      expect(pings).toHaveLength(1);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(recordShareState).toHaveBeenCalledWith('late-refusal', 'abcdefghijk', 'declined', 'play-receipt');
+    });
+
+    it('retains the completed play receipt when the final report fails after close', async () => {
+      pingStatus.mockResolvedValueOnce(204).mockResolvedValueOnce(503);
+      start();
+      await tick(5);
+      ended.forEach((listener) => listener());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recordShareState).toHaveBeenLastCalledWith('listener', 'abcdefghijk', 'partial', 'play-receipt');
     });
 
     it('stops automatic reporting after a refusal including subsequent queue items for that owner', async () => {
@@ -180,7 +204,7 @@ describe('history reporting', () => {
       await tick(10);
       expect(execute).toHaveBeenCalledOnce();
       expect(pings).toHaveLength(1);
-      expect(recordShareState).toHaveBeenCalledWith('refused-profile', 'abcdefghijk', 'declined');
+      expect(recordShareState).toHaveBeenCalledWith('refused-profile', 'abcdefghijk', 'declined', 'play-receipt');
       owner = 'other-profile';
       start('abcdefghijk');
       await tick(15);

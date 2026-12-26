@@ -5,7 +5,7 @@ import { getBridge } from '@/extension/bridge';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { confirmedYtIdentity, ensureYtAuth } from '@/extension/useYtAuth';
 import { config } from '@/config';
-import { recordShareState, type ShareState } from '@/data/music/deviceHistory';
+import { playReceipt, recordShareState, type ShareState } from '@/data/music/deviceHistory';
 import { queryClient } from '@/lib/queryClient';
 import { getAudio, getShownPlayhead, onTrackEnded, usePlayer } from '@/state/player';
 import { isYouTubeAccessDenied, YouTubeAccessError } from './youtube/access';
@@ -52,6 +52,7 @@ interface Play {
   refused?: boolean;
   ios?: {
     owner: string;
+    receipt?: string;
     start: number;
     last: number;
     at: number;
@@ -72,9 +73,11 @@ function permitted(target: Play) {
 }
 
 function outcome(target: Play, state: ShareState) {
-  if (!target.ios || play !== target || target.refused || !useHistorySettings.getState().share) return;
+  if (!target.ios) return;
+  // A late refusal still applies to the profile after a track transition.
   if (state === 'declined') declined.add(target.ios.owner);
-  recordShareState(target.ios.owner, target.videoId, state);
+  if (target.refused || !useHistorySettings.getState().share) return;
+  recordShareState(target.ios.owner, target.videoId, state, target.ios.receipt);
 }
 
 interface Session extends Play {
@@ -275,7 +278,6 @@ function failFollowup(target: Session, error: unknown) {
   const denied = isYouTubeAccessDenied(error);
   if (target.ios) {
     outcome(target, denied ? 'declined' : 'partial');
-    if (denied) declined.add(target.ios.owner);
   }
   if (target.ios || denied) target.refused = true;
 }
@@ -302,8 +304,14 @@ function observeIos(videoId: string, playing: boolean, paused: boolean) {
     }
     play = { videoId, ios: { owner, start: head.sec, last: head.sec, elapsed: 0, at: now, moving, opening: false } };
     if (declined.has(owner)) {
-      outcome(play, 'declined');
-      play.refused = true;
+      const held = play;
+      queueMicrotask(() => {
+        if (held.ios && play === held) {
+          held.ios.receipt = playReceipt(owner, videoId);
+          outcome(held, 'declined');
+          held.refused = true;
+        }
+      });
     }
     return;
   }
@@ -332,6 +340,7 @@ function observeIos(videoId: string, playing: boolean, paused: boolean) {
     // replay of old rows or fallback client if this one fails.
     if (moving && ios.elapsed >= 1 && !ios.opening) {
       ios.opening = true;
+      ios.receipt = playReceipt(ios.owner, videoId);
       void open(play);
     }
     return;

@@ -80,6 +80,8 @@ async function sapisidHash(secret: string, origin: string): Promise<string> {
 
 /** Who a signed request acts as. */
 interface Identity {
+  /** Only the isolated bridge can check the current native session. */
+  isCurrent?: () => Promise<boolean>;
   authUser: string;
   pageId: string | null;
 }
@@ -117,7 +119,10 @@ export async function signedFetch(
   headers.set('X-Origin', origin);
   if (identity.pageId) headers.set('X-Goog-PageId', identity.pageId);
   else headers.delete('X-Goog-PageId');
-  return fetch(url, { method: init.method ?? 'GET', headers, body: init.body ?? null, credentials: 'include' });
+  if (identity.isCurrent && !(await identity.isCurrent())) throw new SessionChanged();
+  const result = await fetch(url, { method: init.method ?? 'GET', headers, body: init.body ?? null, credentials: 'include' });
+  if (identity.isCurrent && !(await identity.isCurrent())) throw new SessionChanged();
+  return result;
 }
 
 async function musicApi(endpoint: string, identity: Identity): Promise<unknown> {
@@ -479,15 +484,24 @@ async function readAuthState(refresh: boolean): Promise<YtAuthState> {
 }
 
 /** The identity signed requests use right now, or null when they can't be made. */
-export async function activeIdentity(expectedProfileId?: string): Promise<Identity | null> {
+export async function activeIdentity(expectedProfileId?: string | null): Promise<Identity | null> {
   const revision = prefsRevision;
   const prefs = await loadPrefs();
   if (!prefs.connected || (await signingSecret()) === null) return null;
   const read = await accounts(false);
   const active = await chooseChannel(read, prefs);
-  if (expectedProfileId !== undefined && (!expectedProfileId || !active || await profileId(active) !== expectedProfileId)) return null;
-  if ((playback || expectedProfileId !== undefined) && (revision !== prefsRevision || read !== cache)) return null;
-  return active && { authUser: active.authUser, pageId: active.pageId };
+  if (!active) return null;
+  const identity = { authUser: active.authUser, pageId: active.pageId };
+  if (expectedProfileId === undefined) {
+    return playback && (revision !== prefsRevision || read !== cache) ? null : identity;
+  }
+  if (await profileId(active) !== expectedProfileId) return null;
+  if (expectedProfileId === null && (!playback || !read.session || read.session !== lastMenuSession)) return null;
+  const isCurrent = async () => {
+    const session = playback ? await playback.session() : null;
+    return revision === prefsRevision && read === cache && session === read.session;
+  };
+  return await isCurrent() ? { ...identity, isCurrent } : null;
 }
 
 export async function selectChannel(id: string): Promise<YtAuthState> {

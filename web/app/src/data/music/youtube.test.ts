@@ -180,7 +180,7 @@ describe('YouTube WEB on iOS', () => {
   it('reads the account history in date-section order with older pages', async () => {
     getHistory.mockResolvedValue({ sections: [{ contents: [video] }, { contents: [lockup()] }], has_continuation: true,
       getContinuation: async () => ({ sections: [{ contents: [video] }] }) });
-    const history = await youtubeHistory();
+    const history = await youtubeHistory('listener');
     expect(history.data.map((track) => track.title)).toEqual(['밤편지', 'Through the Night']);
     expect((await history.next!()).data[0]?.title).toBe('밤편지');
   });

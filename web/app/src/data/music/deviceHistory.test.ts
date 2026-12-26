@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/lib/queryClient';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { ensureYtAuth, ytAuthQueryKey } from '@/extension/useYtAuth';
-import { clearDeviceHistory, forgetPlay, matchWatchHistory, recordPlays, recordShareState, recordSearch, recordSustainedPlay, rememberRating, rememberRelated, setDeviceHistoryEnabled } from './deviceHistory';
+import { clearDeviceHistory, forgetPlay, matchWatchHistory, playReceipt, recordPlays, recordShareState, recordSearch, recordSustainedPlay, rememberRating, rememberRelated, setDeviceHistoryEnabled } from './deviceHistory';
 import type { Track } from './types';
 
 const recordPlay = (track: Track, starts = 1) => recordPlays(Array<Track>(starts).fill(track));
@@ -35,24 +35,30 @@ describe('device history', () => {
     const key = 'bitchord:ios:history:channel';
     const id = track(1).videoId;
     recordPlay(track(1));
-    recordShareState('other', id, 'sent');
+    const receipt = playReceipt('channel', id);
+    recordShareState('other', id, 'sent', receipt);
     expect(saved(key).listening[id].shareState).toBeUndefined();
     matchWatchHistory('channel', new Set([id, 'unrelated01']));
-    recordShareState('channel', id, 'sent');
+    recordShareState('channel', id, 'sent', receipt);
     expect(saved(key).listening[id]).toMatchObject({ shareState: 'sent', count: 1, sustained: 0 });
     expect(saved(key).watchMatches).toBeUndefined();
     expect(queryClient.getQueryData([key])).toMatchObject({ watchMatches: [id] });
     expect(localStorage.getItem(key)).not.toContain('unrelated01');
+    recordPlay(track(2));
+    recordShareState('channel', id, 'partial', receipt);
+    expect(saved(key).listening[id].shareState).toBe('partial');
     recordPlay(track(1));
+    recordShareState('channel', id, 'failed', receipt);
     expect(saved(key).listening[id].shareState).toBeUndefined();
+    const fresh = playReceipt('channel', id);
     setDeviceHistoryEnabled(false);
-    recordShareState('channel', id, 'failed');
+    recordShareState('channel', id, 'failed', fresh);
     expect(saved(key).listening[id].shareState).toBeUndefined();
     setDeviceHistoryEnabled(true);
     forgetPlay(id);
-    recordShareState('channel', id, 'failed');
+    recordShareState('channel', id, 'failed', fresh);
     expect(saved(key).listening[id]).toBeUndefined();
-    expect(saved(key).tracks).toEqual([]);
+    expect(saved(key).tracks.map((t: Track) => t.videoId)).toEqual([track(2).videoId]);
   });
 
   it('merges a detached queue once with the latest metadata, last-heard order and true play counts', () => {

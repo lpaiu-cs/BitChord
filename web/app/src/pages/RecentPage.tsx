@@ -64,7 +64,7 @@ function YouTubeHistory({ channel }: { channel: string }) {
     // A manual check starts at the newest page, even after "Show more".
     queryKey: ['music', 'youtube-history', channel, revision],
     initialPageParam: null as Paged<Track[]>['next'],
-    queryFn: ({ pageParam }) => pageParam ? pageParam() : youtubeHistory(),
+    queryFn: ({ pageParam }) => pageParam ? pageParam() : youtubeHistory(channel.startsWith('session:') ? null : channel),
     getNextPageParam: (page) => page.next,
     staleTime: Infinity,
     gcTime: 0,

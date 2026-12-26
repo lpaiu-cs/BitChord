@@ -107,3 +107,14 @@ it.each([
     music.mockRestore();
   }
 });
+
+it('keeps an owner-bound history client separate and binds its older pages after another viewer opens', async () => {
+  const first = await getDiscoveryClient('signed', 'first-owner');
+  const second = await getDiscoveryClient('signed', 'second-owner');
+  call.mockResolvedValue(reply({}));
+  await first.actions.execute('/browse', { browseId: 'FEhistory' });
+  await second.actions.execute('/browse', { browseId: 'FEhistory' });
+  await first.actions.execute('/browse', { continuation: 'older' });
+  expect(call.mock.calls.map(([, params]) => params.expectedProfileId)).toEqual(['first-owner', 'second-owner', 'first-owner']);
+  expect(call.mock.calls.every(([, params]) => !params.body.includes('-owner'))).toBe(true);
+});

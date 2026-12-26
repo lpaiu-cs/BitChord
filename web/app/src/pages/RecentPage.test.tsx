@@ -36,6 +36,7 @@ it('only reads watch history on request, even without a persistent key, and hide
     await act(async () => Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'YouTube')!.click());
     await act(async () => { await new Promise((done) => setTimeout(done, 10)); });
     expect(host.textContent).toContain('Private song');
+    expect(youtubeHistory).toHaveBeenCalledWith(null);
     await act(async () => {
       queryClient.setQueryData(ytAuthQueryKey, { ...auth, active: { id: '0:own', profileId: 'other' } });
       await new Promise((done) => setTimeout(done, 10));
@@ -85,6 +86,8 @@ it('checks the newest page on request and distinguishes a sent report from a wat
     expect(queryClient.getQueryData([storageKey])).toMatchObject({ watchMatches: [id] });
     expect(localStorage.getItem(storageKey)).toEqual(snapshot);
     expect(youtubeHistory).toHaveBeenCalledTimes(2);
+    expect(youtubeHistory).toHaveBeenNthCalledWith(1, 'listener');
+    expect(youtubeHistory).toHaveBeenNthCalledWith(2, 'listener');
     expect(next).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());
