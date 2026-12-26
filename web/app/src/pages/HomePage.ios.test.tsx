@@ -105,6 +105,31 @@ it('waits for Music and keeps its shelf and song order without mixing in device 
   expect(fetchAccountHome).toHaveBeenCalledOnce();
 });
 
+it('shows the YouTube music feed alone and continues only on an explicit tap', async () => {
+  login('listener');
+  recordPlay(song(1, 'Device artist'), 4);
+  const more = feed('Recommended for you');
+  Object.assign(more.data[0]!.items[1]!, { id: '00000000009', title: 'Pick 9' });
+  const next = vi.fn().mockResolvedValue(more);
+  vi.mocked(fetchAccountHome).mockResolvedValue({ ...feed('Recommended for you'), source: 'youtube', next });
+  await render();
+  await settle(() => button('Show more'));
+  expect(vi.mocked(fetchAccountHome).mock.calls[0]?.[0]).toBe('listener');
+  expect(host.textContent).toContain('YouTube · Music feed');
+  expect(host.textContent).not.toContain('On-device picks');
+  expect(host.textContent).not.toContain('Device artist');
+  expect(fetchHome).not.toHaveBeenCalled();
+  expect(searchYouTubeVideos).not.toHaveBeenCalled();
+  expect(next).not.toHaveBeenCalled();
+  await act(async () => button('Show more')!.click());
+  await settle(() => button('Pick 9'));
+  expect(host.querySelectorAll('section')).toHaveLength(1);
+  expect([...host.querySelectorAll('li')].map((el) => el.textContent)).toEqual(['Pick 7', 'Pick 4', 'Pick 9']);
+  expect(next).toHaveBeenCalledOnce();
+  expect(button('Show more')).toBeUndefined();
+  expect(section('Recommended for you')).not.toBeNull();
+});
+
 it('can use Music without a device history or persistent channel identifier', async () => {
   login(null);
   vi.mocked(fetchAccountHome).mockResolvedValue(feed('My mixes'));
@@ -197,6 +222,7 @@ it('bounds the first page and ignores a late response after falling back', async
     expect(searchYouTubeVideos).not.toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(10); });
     expect(section('Listen Again')).not.toBeNull();
+    expect(vi.mocked(fetchAccountHome).mock.calls[0]?.[1]?.aborted).toBe(true);
     await act(async () => {
       finish(feed('Late recommendations'));
       await vi.advanceTimersByTimeAsync(100);

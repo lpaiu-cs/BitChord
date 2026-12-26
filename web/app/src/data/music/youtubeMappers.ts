@@ -93,7 +93,7 @@ export function youtubePlaylistItem(node: Node): MusicItem | null {
     if (item.content_type !== 'PLAYLIST' && item.content_type !== 'ALBUM') return null;
     id = item.content_id;
     ({ title, thumbnail, artists } = lockupFields(item));
-  } else if (node.type === 'Playlist') {
+  } else if (node.type === 'Playlist' || node.type === 'Mix' || node.type === 'CompactMix') {
     const item = node as YTNodes.Playlist;
     id = item.id;
     title = item.title?.text;

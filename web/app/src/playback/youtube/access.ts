@@ -27,7 +27,7 @@ function clientRejected(value: unknown): boolean {
     /the page needs to be reloaded|not available on this app/i.test(reason ?? '');
 }
 
-const denials = new Set<unknown>([401, 403, 429, '401', '403', '429', 'UNAUTHENTICATED', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED']);
+const denials = new Set<unknown>([401, 403, 429, '401', '403', '429', 'unauthenticated', 'forbidden', 'permission', 'UNAUTHENTICATED', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED']);
 
 /** youtubei.js throws a status message. The bridge and API return structured errors. */
 export function isYouTubeAccessDenied(error: unknown): boolean {

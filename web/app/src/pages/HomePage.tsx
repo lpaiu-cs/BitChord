@@ -1,7 +1,8 @@
 import { useQueries } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PageHeader } from '@/components/PageHeader';
-import { Shelves, TrackShelf } from '@/components/music/ShelfView';
+import { TrackLockup } from '@/components/music/Lockups';
+import { Shelves, ShelfTitle, TrackShelf } from '@/components/music/ShelfView';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { useAccountHome, useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import { config } from '@/config';
@@ -12,7 +13,7 @@ import { discoveryArtists, discoverTracks, listeningProfile } from '@/data/music
 import { searchYouTubeVideos } from '@/data/music/youtube';
 import { SearchConnectionError } from '@/playback/youtube/innertube';
 import { usePlayer } from '@/state/player';
-import type { Track } from '@/data/music/types';
+import type { Shelf, Track } from '@/data/music/types';
 import { HomeSkeleton } from '@/skeletons/PageSkeletons';
 import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
 
@@ -61,11 +62,14 @@ function AccountHome({ channel }: { channel: string }) {
   // shelves and the reason visible while the new request is in flight.
   const [retryFrom, setRetryFrom] = useState<Error | null>(null);
   if (home.data) {
+    const youtube = home.data.pages[0]?.source === 'youtube';
     return (
       <>
         <PageHeader title="Home" />
-        <p className="mx-(--body-gutter) mt-2 type-callout text-secondary">YouTube Music</p>
-        <FeedShelves home={home} busy={busy} />
+        <p className="mx-(--body-gutter) mt-2 type-callout text-secondary">
+          {youtube ? 'YouTube · Music feed' : 'YouTube Music'}
+        </p>
+        <FeedShelves home={home} busy={busy} youtubeFeed={youtube} />
       </>
     );
   }
@@ -73,10 +77,10 @@ function AccountHome({ channel }: { channel: string }) {
   if (!error) return <HomeSkeleton />;
   const offer = error instanceof MusicMembershipNotice;
   const denied = isYouTubeAccessDenied(error);
-  const reason = offer ? 'YouTube Music returned a Premium offer without recommendations.'
+  const reason = offer ? 'YouTube Music returned a Premium offer. No YouTube music feed was available.'
     : denied ? 'YouTube declined the request. Check your account before trying again.'
-    : /timed out/i.test(error.message) ? 'YouTube Music took too long to respond.'
-    : 'Couldn’t load recommendations from YouTube Music.';
+    : /timed out/i.test(error.message) ? 'Recommendations took too long to load.'
+    : 'Couldn’t load recommendations from YouTube Music or YouTube.';
   const message = home.errorUpdateCount > 1 ? `Retry ${home.errorUpdateCount - 1} · ${reason}` : reason;
   return <DeviceHome localOnly={denied} checkingMusic={home.isFetching} message={message} offer={offer}
     retry={() => {
@@ -214,10 +218,32 @@ function HomeFeed({ recent, personal = false, localOnly = false, children }: {
   );
 }
 
+// The regular YouTube music feed is usually a single long grid. Keep it
+// scrollable vertically, joining adjacent pages without a second heading.
+function YouTubeRows({ shelves }: { shelves: Shelf[] }) {
+  const rows: Shelf[] = [];
+  const seen = new Set<string>();
+  for (const shelf of shelves) {
+    const items = shelf.items.filter((item) => !seen.has(item.id) && seen.add(item.id));
+    if (!items.length) continue;
+    const before = rows.at(-1);
+    if (before?.title === shelf.title) before.items.push(...items);
+    else rows.push({ ...shelf, items });
+  }
+  return rows.map((row, i) => (
+    <section className="pt-5" key={i} aria-label={row.title}>
+      <ShelfTitle title={row.title} />
+      <ul className="ml-(--body-gutter) mr-1">
+        {row.items.map((item) => <li key={item.id}><TrackLockup item={item} /></li>)}
+      </ul>
+    </section>
+  ));
+}
+
 // Account Home displays the returned shelves in order, including YouTube's
 // own recent shelf. Only the desktop layout prepends a separate history row.
-function FeedShelves({ home, hideRecent = false, busy = false }: {
-  home: ReturnType<typeof useHome>; hideRecent?: boolean; busy?: boolean;
+function FeedShelves({ home, hideRecent = false, busy = false, youtubeFeed = false }: {
+  home: ReturnType<typeof useHome>; hideRecent?: boolean; busy?: boolean; youtubeFeed?: boolean;
 }) {
   const sentinel = useRef<HTMLDivElement>(null);
 
@@ -225,7 +251,7 @@ function FeedShelves({ home, hideRecent = false, busy = false }: {
   // page it waits for Try Again rather than retrying on every scroll.
   useEffect(() => {
     const el = sentinel.current;
-    if (busy || !el || !home.hasNextPage || home.isFetching || home.isError) return;
+    if (youtubeFeed || busy || !el || !home.hasNextPage || home.isFetching || home.isError) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry?.isIntersecting) void home.fetchNextPage({ cancelRefetch: false });
@@ -234,7 +260,7 @@ function FeedShelves({ home, hideRecent = false, busy = false }: {
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [busy, home.hasNextPage, home.isFetching, home.isError, home.fetchNextPage]);
+  }, [youtubeFeed, busy, home.hasNextPage, home.isFetching, home.isError, home.fetchNextPage]);
 
   const shelves = (home.data?.pages ?? []).flatMap((page) => page.data)
     .filter((shelf) => !hideRecent || shelf.title.trim().toLowerCase() !== RECENT_TITLE.toLowerCase());
@@ -246,9 +272,15 @@ function FeedShelves({ home, hideRecent = false, busy = false }: {
           <button className="min-h-11 type-callout-emphasized text-key" onClick={() => void home.refetch()}>Retry refresh</button>
         </div>
       )}
-      <Shelves shelves={shelves} />
+      {youtubeFeed ? <YouTubeRows shelves={shelves} /> : <Shelves shelves={shelves} />}
       <div ref={sentinel} />
-      {home.isFetchingNextPage && <ShelfSkeleton kind="square" />}
+      {youtubeFeed && home.hasNextPage && !home.isError && (
+        <button className="min-h-11 w-full text-key" disabled={busy || home.isFetching}
+          onClick={() => void home.fetchNextPage({ cancelRefetch: false })}>
+          {home.isFetchingNextPage ? 'Loading…' : 'Show more'}
+        </button>
+      )}
+      {!youtubeFeed && home.isFetchingNextPage && <ShelfSkeleton kind="square" />}
       {home.isFetchNextPageError && <LoadMoreError onRetry={() => void home.fetchNextPage()} />}
     </>
   );
