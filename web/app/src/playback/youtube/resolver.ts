@@ -229,6 +229,9 @@ interface Ahead {
   videoId: string;
   at: number;
   answer: Promise<ResolvedPlayer>;
+  // Only a completed, usable answer can safely be dropped on a path change.
+  usable?: boolean;
+  stale?: boolean;
   preparedAudio?: ResolvedPlayer['preparedAudio'];
 }
 
@@ -244,29 +247,45 @@ const AHEAD_TTL_MS = 30 * 60_000;
  * round trip. Neither request starts a media download.
  */
 export function resolveAhead(yt: Innertube, videoId: string, prepareHls = false): void {
-  if (ahead?.videoId === videoId && Date.now() - ahead.at < AHEAD_TTL_MS) return;
+  if (ahead && Date.now() - ahead.at >= AHEAD_TTL_MS) expireAhead();
+  if (ahead?.videoId === videoId) return;
   forgetAhead();
   const answer = resolvePlayer(yt, videoId);
   const asked: Ahead = { videoId, at: Date.now(), answer };
   ahead = asked;
+  const ready = () => {
+    if (ahead !== asked) return;
+    if (asked.stale) forgetAhead();
+    else asked.usable = true;
+  };
   answer.then(({ info }) => {
     // Only the next track, only while still queued. If playback already
     // took the pending answer, it will request the playlist itself.
     const master = info.streaming_data?.hls_manifest_url;
-    if (ahead !== asked || !prepareHls || !master) return;
+    if (ahead !== asked) return;
+    if (asked.stale || !prepareHls || !master) return ready();
     const controller = new AbortController();
     const playlist = iosAudioPlaylist(master, controller);
     asked.preparedAudio = { controller, playlist };
     // Keep a refusal on this promise for the player to surface once. A
     // discarded queue entry must not produce an unhandled rejection.
-    void playlist.catch(() => {});
+    void playlist.then(ready, () => {});
   }, (error: unknown) => {
     // A refusal is handed to the player once. Queue edits must not retry it.
     if (ahead === asked && !isYouTubeAccessDenied(error)) ahead = null;
   });
 }
 
-/** Drops the answer asked for ahead: its stream URLs are bound to the address it was asked from. */
+// Expiry invalidates media URLs, not refusals. Keep a pending result until
+// we know which one it is, even if Play takes it while the network changes.
+function expireAhead() {
+  if (!ahead || ahead.stale) return;
+  if (ahead.usable) return forgetAhead();
+  ahead.stale = true;
+  ahead.preparedAudio?.controller.abort();
+}
+
+/** A different queue selection or session discards the whole preload. */
 export function forgetAhead(): void {
   ahead?.preparedAudio?.controller.abort();
   ahead = null;
@@ -274,8 +293,8 @@ export function forgetAhead(): void {
 
 if (config.ios && typeof window !== 'undefined') {
   // The app's NetworkWatch reports a new path as the connection's `change` (web/ios-bridge/src/page.ts).
-  connection()?.addEventListener('change', forgetAhead);
-  addEventListener('online', forgetAhead);
+  connection()?.addEventListener('change', expireAhead);
+  addEventListener('online', expireAhead);
 }
 
 /**
@@ -294,14 +313,18 @@ export async function resolvePlayer(
 ): Promise<ResolvedPlayer> {
   const known = knownVerdict(videoId, signed);
   if (known) throw new UnplayableError(known.reason, known.ageGated);
-  if (ahead && Date.now() - ahead.at >= AHEAD_TTL_MS) forgetAhead();
+  if (ahead && Date.now() - ahead.at >= AHEAD_TTL_MS) expireAhead();
   if (!signed && skip.size === 0 && ahead?.videoId === videoId) {
     const taken = ahead;
     ahead = null;
     try {
       const resolved = await taken.answer;
-      trackLog.d(`${resolved.client} answered ahead of time`, videoId);
-      return { ...resolved, prefetched: true, preparedAudio: taken.preparedAudio };
+      if (!taken.stale) {
+        trackLog.d(`${resolved.client} answered ahead of time`, videoId);
+        return { ...resolved, prefetched: true, preparedAudio: taken.preparedAudio };
+      }
+      // Propagate an HLS refusal before asking for a fresh player URL.
+      await taken.preparedAudio?.playlist;
     } catch (error) {
       if (isYouTubeAccessDenied(error)) throw error;
       // Asked again below, as if it never had been.

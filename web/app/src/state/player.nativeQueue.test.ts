@@ -720,3 +720,34 @@ it.each(['event', 'reattach'])('respects a native radio refusal from %s without 
   expect(player().status).toBe('playing');
   expect(radio).not.toHaveBeenCalled();
 });
+
+it('remembers a refused Music Only lookup across edits but allows a manual selection to match again', async () => {
+  state.usePlayer.setState({ preferMusicOnly: true });
+  audioVersion.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('HTTP 429')).mockResolvedValueOnce(song(third));
+  await play(first, second, third);
+  await vi.waitFor(() => expect(audioVersion).toHaveBeenCalledWith(second));
+  player().removeAt(2);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(audioVersion).toHaveBeenCalledTimes(2);
+  player().next();
+  await vi.waitFor(() => expect(calls('load').at(-1)?.videoId).toBe(third));
+  expect(audioVersion.mock.calls.filter(([id]) => id === second)).toHaveLength(2);
+});
+
+it('only a successful Start Radio on the same song resets the native and web refusal', async () => {
+  await play(first);
+  notify('radioDenied', { radioDenied: true });
+  player().setAutoplay(true);
+  await player().startRadio(song(first));
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: false, radioDenied: true });
+  radio.mockResolvedValueOnce({ candidates: [{ track: song(third), isVideo: false }], seedIsVideo: false });
+  await player().startRadio(song(first));
+  expect(calls('load')).toHaveLength(1);
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: true, radioRevision: 1 });
+  notify('radioDenied', { radioDenied: true });
+  player().addToQueue([song(second)]);
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: true, radioRevision: 1 });
+  notify('radioDenied', { radioDenied: true, radioRevision: 1 });
+  player().addToQueue([song(first)]);
+  expect(calls('queue').at(-1)).toMatchObject({ allowRadio: false, radioDenied: true, radioRevision: 1 });
+});

@@ -339,6 +339,29 @@ final class NativeQueueTests: XCTestCase {
         XCTAssertEqual(seeds, [first.video, third.video])
     }
 
+    func testSuccessfulManualStationReopensRadioForTheSameSong() async throws {
+        let fixture = try Fixture()
+        var seeds: [String] = []
+        let player = fixture.player(radio: { video, _ in
+            seeds.append(video)
+            return []
+        })
+        defer { player.reset() }
+        try await fixture.start(player, [first])
+        let denied: [String: Any] = ["action": "queue", "id": "session", "sequence": 0, "entryId": first.id,
+                                     "entries": [first.fields], "autoplay": true, "allowRadio": false, "radioDenied": true]
+        try player.handle(denied)
+        try player.handle(["action": "queue", "id": "session", "sequence": 0, "entryId": first.id,
+                           "entries": [first.fields, second.fields], "autoplay": true, "allowRadio": true, "radioRevision": 1])
+        try player.handle(denied)
+        player.pageTerminated()
+        try await fixture.waitFor { !seeds.isEmpty }
+        XCTAssertEqual(seeds, [first.video])
+        XCTAssertNil(player.detachedAudio()?["radioDenied"])
+        XCTAssertEqual(player.detachedAudio()?["radioRevision"] as? Int, 1)
+        XCTAssertEqual((player.detachedAudio()?["entries"] as? [[String: Any]])?.count, 2)
+    }
+
     func testWebRadioDenialCancelsNativeRefillAndSurvivesQueueUpdates() async throws {
         let fixture = try Fixture()
         let gate = Gate()

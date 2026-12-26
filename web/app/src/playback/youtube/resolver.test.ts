@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 import type { Innertube } from 'youtubei.js/web';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fetchTrackAudio } from '../automix/fetchAudio';
 import { getInnertube, getSignedInnertube } from './innertube';
 import { clientsFor, onSessionChanged, resolveAhead, resolvePlayer, unplayableReason } from './resolver';
 
+const network = vi.hoisted(() => new EventTarget());
+vi.mock('@/lib/connection', () => ({ connection: () => network }));
 vi.mock('@/config', () => ({ config: { ios: true } }));
 vi.mock('./botguard', () => ({ botguard: {} }));
 vi.mock('@/extension/useYtAuth', () => ({ ytAuthSnapshot: () => ({ signedIn: true }) }));
@@ -24,6 +26,10 @@ function request(reason: string) {
 }
 
 beforeEach(onSessionChanged);
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 it.each(["Sign in to confirm you’re not a bot", "Sign in to confirm you're not a bot", "Sign in to confirm it’s you"])(
   'leaves the only iOS client available after "%s" and lets the user retry',
@@ -84,6 +90,71 @@ it.each([
   resolveAhead(yt, id);
   await expect(resolvePlayer(yt, id)).rejects.toThrow('YouTube');
   expect(execute).toHaveBeenCalledOnce();
+});
+
+it.each(['change', 'online', 'expiry'])('retains a completed preload refusal across %s, then accepts a retry', async (event) => {
+  const { yt, execute } = request("Sign in to confirm you're not a bot");
+  resolveAhead(yt, id);
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  if (event === 'change') network.dispatchEvent(new Event('change'));
+  if (event === 'online') window.dispatchEvent(new Event('online'));
+  if (event === 'expiry') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 60_000);
+  resolveAhead(yt, id);
+  await expect(resolvePlayer(yt, id)).rejects.toMatchObject({ name: 'VerificationRequiredError' });
+  expect(execute).toHaveBeenCalledOnce();
+  await expect(resolvePlayer(yt, id)).resolves.toMatchObject({ videoId: id });
+});
+
+it('retains an in-flight player refusal across a network change', async () => {
+  let reject!: (error: Error) => void;
+  const execute = vi.fn().mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; })).mockResolvedValue(ok);
+  const yt = { actions: { execute }, session: {} } as unknown as Innertube;
+  resolveAhead(yt, id);
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  network.dispatchEvent(new Event('change'));
+  const stopped = expect(resolvePlayer(yt, id)).rejects.toThrow('HTTP 429');
+  reject(new Error('HTTP 429'));
+  await stopped;
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it('keeps a refused HLS preload across network changes and expiry without keeping a stale URL playable', async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response('', { status: 403 }));
+  vi.stubGlobal('fetch', fetch);
+  const execute = vi.fn().mockResolvedValueOnce({
+    ...ok, streaming_data: { hls_manifest_url: 'https://manifest.googlevideo.com/master.m3u8' },
+  }).mockResolvedValue(ok);
+  const yt = { actions: { execute }, session: {} } as unknown as Innertube;
+  resolveAhead(yt, id, true);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  network.dispatchEvent(new Event('change'));
+  window.dispatchEvent(new Event('online'));
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 60_000);
+  resolveAhead(yt, id, true);
+  await expect(resolvePlayer(yt, id)).rejects.toThrow('HTTP 403');
+  expect(execute).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledOnce();
+  await expect(resolvePlayer(yt, id)).resolves.toMatchObject({ videoId: id });
+});
+
+it('allows a replacement selection and drops the previous refusal', async () => {
+  const { yt, execute } = request("Sign in to confirm you're not a bot");
+  resolveAhead(yt, id);
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  window.dispatchEvent(new Event('online'));
+  resolveAhead(yt, 'replacement');
+  await expect(resolvePlayer(yt, 'replacement')).resolves.toMatchObject({ videoId: 'replacement' });
+  await expect(resolvePlayer(yt, id)).resolves.toMatchObject({ videoId: id });
+});
+
+it('refreshes a successful preload when its URL expires', async () => {
+  const execute = vi.fn().mockResolvedValue(ok);
+  const yt = { actions: { execute }, session: {} } as unknown as Innertube;
+  resolveAhead(yt, id);
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 60_000);
+  await expect(resolvePlayer(yt, id)).resolves.toMatchObject({ videoId: id });
+  expect(execute).toHaveBeenCalledTimes(2);
 });
 
 it('retries an ordinary transient failure from preloading at play time', async () => {

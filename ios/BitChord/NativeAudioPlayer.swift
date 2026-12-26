@@ -49,6 +49,7 @@ final class NativeAudioPlayer {
         // A refusal stops automatic recommendations for this queue, including
         // transitions between the page and native background playback.
         var radioDenied = false
+        var radioRevision = 0
         var pendingEndRoute: Int?
         var stall = BufferProgress()
         var rescue: Task<Void, Never>?
@@ -461,6 +462,18 @@ final class NativeAudioPlayer {
         case "queue":
             guard let queue = NativeQueue(params, videoId: track.videoId),
                   track.entryId.isEmpty || queue.current.id == track.entryId else { return NSNull() }
+            // Only a successful manual station starts a new revision.
+            // A delayed queue edit must not undo the new station or its verdict.
+            let radioRevision = params["radioRevision"] as? Int ?? 0
+            guard radioRevision >= track.radioRevision else { return NSNull() }
+            if radioRevision > track.radioRevision {
+                track.radioRevision = radioRevision
+                track.radioDenied = false
+                track.radio?.cancel()
+                track.radio = nil
+                track.radioSeed = nil
+                track.appended.removeAll()
+            }
             track.entryId = queue.current.id
             track.queue = queue
             if !track.denials.isEmpty {
@@ -960,6 +973,7 @@ final class NativeAudioPlayer {
         data["artwork"] = track.artwork
         data["routeRevision"] = routeGeneration
         if track.radioDenied { data["radioDenied"] = true }
+        if track.radioRevision > 0 { data["radioRevision"] = track.radioRevision }
         return data
     }
 

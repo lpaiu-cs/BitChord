@@ -460,7 +460,7 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
     const cut = row ? panelCandidate(row, false) : null;
     if (cut && cut.track.videoId !== videoId && !cut.isVideo) return cut.track;
   } catch (error) {
-    if (config.ios && isYouTubeAccessDenied(error)) return null;
+    if (config.ios && isYouTubeAccessDenied(error)) throw error;
     // Fall through to the search.
   }
 
@@ -510,7 +510,8 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
         if (found && found.videoId !== videoId) return found;
       }
     }
-  } catch {
+  } catch (error) {
+    if (config.ios && isYouTubeAccessDenied(error)) throw error;
     // Give up: the video plays as itself.
   }
   return null;

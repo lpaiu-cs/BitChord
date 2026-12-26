@@ -61,7 +61,7 @@ it.each([
   try {
     await expect(fetchRadio('abcdefghijk')).rejects.toThrow(/declined/);
     expect(request).toHaveBeenCalledTimes(1);
-    await expect(fetchAudioVersion('abcdefghijk')).resolves.toBeNull();
+    await expect(fetchAudioVersion('abcdefghijk')).rejects.toThrow(/declined/);
     expect(request).toHaveBeenCalledTimes(2);
     await expect(fetchWatchNext('abcdefghijk', false)).rejects.toThrow(/declined/);
     expect(request).toHaveBeenCalledTimes(3);

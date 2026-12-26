@@ -37,6 +37,7 @@ interface AudioEvent extends Partial<NativeSelection> {
   sequence?: number;
   terminal?: boolean;
   radioDenied?: boolean;
+  radioRevision?: number;
   verification?: boolean;
   accessDenied?: boolean;
   unsupportedFormat?: boolean;
@@ -73,7 +74,7 @@ export class NativeAudio {
   private sequence = 0;
   private routeRevision?: number;
   onRestart?: () => void;
-  onRadioDenied?: () => void;
+  onRadioDenied?: (revision: number) => void;
   metadataFromPlayer?: NativeMetadata;
   onTransition?: (selection: NativeSelection) => void;
   onQueueUpdate?: (selection: NativeSelection) => void;
@@ -200,7 +201,6 @@ export class NativeAudio {
     this.duration = snapshot.duration;
     this.paused = snapshot.paused;
     this.ready = true;
-    if (snapshot.radioDenied) this.onRadioDenied?.();
     if (!hydrate) return this.send('attach');
     hydrate(snapshot);
     const events = buffered;
@@ -321,7 +321,7 @@ export class NativeAudio {
     // while a replacement URL is being obtained.
     const name = e.event;
     // The denial belongs to this native queue, even if it crossed an advance.
-    if (e.radioDenied) this.onRadioDenied?.();
+    if (e.radioDenied) this.onRadioDenied?.(e.radioRevision ?? 0);
     if (name === 'radioDenied') return;
     if (e.routeRevision !== undefined) this.routeRevision = Math.max(this.routeRevision ?? 0, e.routeRevision);
     if (this.ownsQueue && e.sequence !== undefined) {
