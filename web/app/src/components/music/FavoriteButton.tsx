@@ -1,5 +1,5 @@
 import { StarFilledIcon, StarIcon } from '@/components/icons/Transport';
-import { useLikeStatus, useSetLiked, useSignedIn } from '@/data/music/queries';
+import { useLikeStatus, useSetRating, useSignedIn } from '@/data/music/queries';
 
 interface FavoriteButtonProps {
   videoId: string | null;
@@ -15,7 +15,7 @@ interface FavoriteButtonProps {
 export function FavoriteButton({ videoId, className, size = 18 }: FavoriteButtonProps) {
   const signedIn = useSignedIn();
   const status = useLikeStatus(videoId);
-  const setLiked = useSetLiked();
+  const rating = useSetRating(videoId);
   if (!signedIn || !videoId) return null;
   const liked = status.data === 'LIKE';
   return (
@@ -23,10 +23,10 @@ export function FavoriteButton({ videoId, className, size = 18 }: FavoriteButton
       className={className}
       aria-label={liked ? 'Unfavorite' : 'Favorite'}
       aria-pressed={liked}
-      disabled={status.isPending}
+      disabled={status.isPending || rating.isPending}
       onClick={(event) => {
         event.stopPropagation();
-        setLiked.mutate({ videoId, liked: !liked });
+        rating.mutate({ liked: !liked });
       }}
     >
       {liked ? <StarFilledIcon size={size} /> : <StarIcon size={size} />}

@@ -5,6 +5,7 @@ import { useDiscordPresence } from '@/playback/discordPresence';
 import { startHistoryReporting } from '@/playback/historyReporting';
 import { startLivePresence } from '@/playback/livePresence';
 import { getInnertube } from '@/playback/youtube/innertube';
+import { audioBridge } from '@/playback/youtube/nativeAudio';
 import { Outlet } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { config } from '@/config';
@@ -68,12 +69,11 @@ export function AppShell() {
   useIosPlaybackSync();
   useEffect(() => {
     if (!config.ios) return;
-    // Pay the one-time session and bundled player import while browsing.
-    // Creating decks here would hide a restored position. No track is
-    // requested, no media element created, and Play can retry a failed warm-up.
+    // Swift prepares its own visitor session. Only the legacy player needs
+    // YouTube.js and the remote player script before the first selection.
     const warm = () => {
       if (document.hidden) return;
-      if (navigator.onLine && !metered()) void getInnertube().catch(() => {});
+      if (!audioBridge()?.nativeQueue && navigator.onLine && !metered()) void getInnertube().catch(() => {});
       void import('@/playback/youtube/engine').catch(() => {});
     };
     if (typeof requestIdleCallback === 'function') {

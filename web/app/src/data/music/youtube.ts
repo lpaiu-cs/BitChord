@@ -1,5 +1,7 @@
 import type { Innertube, YT, YTNodes } from 'youtubei.js/web';
 import { getDiscoveryClient } from '@/playback/youtube/innertube';
+import { confirmedYtIdentity } from '@/extension/useYtAuth';
+import { rememberRelated } from './deviceHistory';
 import type { Paged, Radio } from './api';
 import { greyedAlbumIds, mapAlbum } from './mappers';
 import type { AlbumPage, MusicItem, PlaylistPage, Shelf, Track } from './types';
@@ -106,6 +108,7 @@ async function watchNext(yt: Innertube, playlistId?: string, videoId?: string) {
 /** A video mix is a watch queue, not a browsable VL playlist. A video
  * without a mix can still have a normal watch page with recommendations. */
 export async function youtubeRadio(videoId: string): Promise<Radio> {
+  const owner = confirmedYtIdentity();
   const yt = await getDiscoveryClient('current');
   const mix = await watchNext(yt, 'RD' + videoId, videoId).catch(() => null);
   let tracks = (mix?.tracks ?? []).filter((t) => t.videoId !== videoId);
@@ -114,8 +117,10 @@ export async function youtubeRadio(videoId: string): Promise<Radio> {
     const watch = await watchNext(yt, undefined, videoId);
     tracks = watch.related.filter((t) => t.videoId !== videoId);
   }
+  const unique = uniqueById(tracks);
+  if (owner) rememberRelated(owner, videoId, unique);
   return {
-    candidates: uniqueById(tracks).map((track) => ({ track, isVideo: true })),
+    candidates: unique.map((track) => ({ track, isVideo: true })),
     seedIsVideo: true,
   };
 }

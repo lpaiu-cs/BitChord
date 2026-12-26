@@ -40,8 +40,7 @@ import {
   usePlaylistOptions,
   useRemoveFromHistory,
   useRemoveFromPlaylist,
-  useSetDisliked,
-  useSetLiked,
+  useSetRating,
   useSignedIn,
 } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
@@ -230,8 +229,7 @@ function SleepTimerChoices({ onBack, onDone }: { onBack: () => void; onDone: () 
 function QuickActionsGroup({ track, signedIn, nowPlaying }: { track: Track; signedIn: boolean; nowPlaying: boolean }) {
   const ownSong = !isAddonKey(track.videoId);
   const status = useLikeStatus(signedIn && ownSong ? track.videoId : null);
-  const setLiked = useSetLiked();
-  const setDisliked = useSetDisliked();
+  const rating = useSetRating(track.videoId);
   const liked = status.data === 'LIKE';
   const disliked = status.data === 'DISLIKE';
   const rated = signedIn && ownSong;
@@ -243,10 +241,10 @@ function QuickActionsGroup({ track, signedIn, nowPlaying }: { track: Track; sign
           icon={liked ? <LikeFilledIcon size={20} /> : <LikeIcon size={20} />}
           label={liked ? 'Liked' : 'Like'}
           active={liked}
-          disabled={status.isPending || setLiked.isPending}
+          disabled={status.isPending || rating.isPending}
           onSelect={() =>
-            setLiked.mutate(
-              { videoId: track.videoId, liked: !liked },
+            rating.mutate(
+              { liked: !liked },
               { onError: () => toast('Couldn’t update your likes') },
             )
           }
@@ -257,10 +255,10 @@ function QuickActionsGroup({ track, signedIn, nowPlaying }: { track: Track; sign
           icon={disliked ? <DislikeFilledIcon size={20} /> : <DislikeIcon size={20} />}
           label={disliked ? 'Disliked' : 'Dislike'}
           active={disliked}
-          disabled={status.isPending || setDisliked.isPending}
+          disabled={status.isPending || rating.isPending}
           onSelect={() => {
-            setDisliked.mutate(
-              { videoId: track.videoId, disliked: !disliked },
+            rating.mutate(
+              { disliked: !disliked },
               { onError: () => toast('Couldn’t update your rating') },
             );
             // The phone's rule: disliking the song that's playing moves on from it.

@@ -9,21 +9,24 @@ import { ytAuthQueryKey } from '@/extension/useYtAuth';
 
 const restoreQueue = vi.fn();
 const restoreLastPlayback = vi.fn((_: { track: unknown; positionSec: number }) => true);
-const recordPlay = vi.fn();
+const recordPlays = vi.fn();
+const recordSustainedPlay = vi.fn();
+const currentState = vi.fn();
+const playhead = vi.fn();
 const confirmIosProfile = vi.fn();
 const acknowledgeIosPlay = vi.fn();
 const reconnectIosAudio = vi.fn();
 const subscribe = vi.fn((_listener: (state: unknown, prev: unknown) => void) => () => {});
 
 vi.mock('@/config', () => ({ config: { ios: true } }));
-vi.mock('@/data/music/deviceHistory', () => ({ recordPlay }));
+vi.mock('@/data/music/deviceHistory', () => ({ recordPlays, recordSustainedPlay }));
 vi.mock('@/state/player', () => ({
   reconnectIosAudio, confirmIosProfile, acknowledgeIosPlay,
   getCanonicalOrder: () => null,
-  getShownPlayhead: () => null,
+  getShownPlayhead: playhead,
   restoreLastPlayback: (args: { track: unknown; positionSec: number }) => restoreLastPlayback(args),
   restoreQueue: (...args: unknown[]) => restoreQueue(...args),
-  usePlayer: { getState: () => ({ queue: [], index: -1, status: 'idle' }), subscribe },
+  usePlayer: { getState: currentState, subscribe },
 }));
 
 const { useIosPlaybackSync } = await import('./iosPlaybackSync');
@@ -52,7 +55,10 @@ beforeEach(() => {
   reconnectIosAudio.mockReset();
   restoreQueue.mockClear();
   restoreLastPlayback.mockClear();
-  recordPlay.mockClear();
+  recordPlays.mockReset().mockReturnValue(true);
+  recordSustainedPlay.mockClear();
+  playhead.mockReset().mockReturnValue(null);
+  currentState.mockReset().mockReturnValue({ queue: [], index: -1, status: 'idle' });
   confirmIosProfile.mockClear();
   acknowledgeIosPlay.mockClear();
   subscribe.mockClear();
@@ -73,14 +79,45 @@ it('records only a playing entry and does not count a resume or a prefetched que
   const state = { queue, index: 5, nowPlaying: queue[5]!.track, status: 'paused' };
   listener(state, state);
   listener({ ...state, status: 'loading' }, state);
-  expect(recordPlay).not.toHaveBeenCalled();
+  expect(recordPlays).not.toHaveBeenCalled();
   const playing = { ...state, status: 'playing' };
   listener(playing, state);
   listener({ ...playing, queue: [...queue] }, playing);
   listener(playing, state);
-  expect(recordPlay).toHaveBeenCalledTimes(1);
+  expect(recordPlays).toHaveBeenCalledTimes(1);
   expect(acknowledgeIosPlay).toHaveBeenCalledExactlyOnceWith(queue[5]!.entryId);
-  expect(recordPlay).toHaveBeenCalledWith(expect.objectContaining({ videoId: queue[5]!.track.videoId }));
+  expect(recordPlays).toHaveBeenCalledWith([expect.objectContaining({ videoId: queue[5]!.track.videoId })]);
+});
+
+it('only credits sustained progress once, excluding the restored position, scrubs, and pauses', () => {
+  vi.useFakeTimers();
+  try {
+    queryClient.setQueryData(extensionQueryKey, { info: { capabilities: ['yt.auth'] } });
+    queryClient.setQueryData(ytAuthQueryKey, { signedIn: false, browserSignedIn: false });
+    mount();
+    const listener = subscribe.mock.calls[0]![0];
+    const playing = { queue, index: 5, nowPlaying: queue[5]!.track, status: 'playing' };
+    const paused = { ...playing, status: 'paused' };
+    currentState.mockReturnValue(playing);
+    listener(playing, paused);
+    const sample = (sec: number) => {
+      playhead.mockReturnValue({ sec, paused: false });
+      vi.advanceTimersByTime(5_000);
+    };
+    [42, 47, 150, 155].forEach(sample);
+    currentState.mockReturnValue(paused);
+    listener(paused, playing);
+    sample(160);
+    currentState.mockReturnValue(playing);
+    listener(playing, paused);
+    [165, 170, 175, 180].forEach(sample);
+    expect(recordSustainedPlay).not.toHaveBeenCalled();
+    [185, 190, 195].forEach(sample);
+    expect(recordSustainedPlay).toHaveBeenCalledExactlyOnceWith('anonymous', queue[5]!.track.videoId);
+    expect(recordPlays).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe('useIosPlaybackSync: the first build’s record', () => {
@@ -141,13 +178,13 @@ it.each([
   const playing = { queue, index: 5, nowPlaying: queue[5]!.track, status: 'playing' };
   subscribe.mock.calls[0]![0](playing, playing);
   queryClient.setQueryData(extensionQueryKey, { info: { capabilities: ['yt.auth'] } });
-  expect(recordPlay).not.toHaveBeenCalled();
+  expect(recordPlays).not.toHaveBeenCalled();
   const signedIn = current !== 'anonymous';
   queryClient.setQueryData(ytAuthQueryKey, {
     browserSignedIn: signedIn, signedIn, connected: true, problem: null,
     active: signedIn ? { id: '0:own', profileId: current } : null,
   });
-  expect(recordPlay.mock.calls.map(([track]) => track.videoId)).toEqual(
+  expect(recordPlays.mock.calls.flatMap(([tracks]) => tracks).map((track) => track.videoId)).toEqual(
     match ? queue.slice(3, 6).map((entry) => entry.track.videoId) : [],
   );
 });
@@ -172,22 +209,21 @@ describe('native listening history after WebKit reconnects', () => {
     return () => subscribe.mock.calls[0]![0](playing, playing);
   }
 
-  it('keeps the final song even without a new playing event and records each video in last-heard order', async () => {
-    await rejoin([5, 3, 3, 4, 5]);
-    expect(recordPlay).not.toHaveBeenCalled();
+  it('forwards the whole ordered batch with repeats and the final song even without a new playing event', async () => {
+    const indexes = [5, 3, 3, 4, 5];
+    await rejoin(indexes);
+    expect(recordPlays).not.toHaveBeenCalled();
     confirm('profile');
-    expect(recordPlay.mock.calls.map(([track]) => track.videoId)).toEqual(
-      queue.slice(3, 6).map((entry) => entry.track.videoId),
-    );
+    expect(recordPlays).toHaveBeenCalledExactlyOnceWith(indexes.map((i) => queue[i]!.track));
   });
 
   it.each([true, false])('records the live song only once when playing resumes before identity confirmation = %s', async (early) => {
     const resume = await rejoin([4, 5]);
     if (early) resume();
-    expect(recordPlay).not.toHaveBeenCalled();
+    expect(recordPlays).not.toHaveBeenCalled();
     confirm('profile');
     resume();
-    expect(recordPlay.mock.calls.map(([track]) => track.videoId)).toEqual(
+    expect(recordPlays.mock.calls.flatMap(([tracks]) => tracks).map((track) => track.videoId)).toEqual(
       queue.slice(4, 6).map((entry) => entry.track.videoId),
     );
   });
@@ -198,7 +234,7 @@ describe('native listening history after WebKit reconnects', () => {
     resume();
     confirm('profile');
     resume();
-    expect(recordPlay).not.toHaveBeenCalled();
+    expect(recordPlays).not.toHaveBeenCalled();
   });
 });
 
@@ -218,7 +254,7 @@ it('renews the future queue owner even for a new session of the same profile wit
     subscribe.mock.calls[0]![0](playing, playing);
   }
   expect(confirmIosProfile.mock.calls).toEqual([['A'], ['B'], ['B'], ['A']]);
-  expect(recordPlay).not.toHaveBeenCalled();
+  expect(recordPlays).not.toHaveBeenCalled();
 });
 
 it.each(['A', 'B'])('holds a live start while refreshing A and commits only for the same confirmed owner %s', async (next) => {
@@ -235,10 +271,10 @@ it.each(['A', 'B'])('holds a live start while refreshing A and commits only for 
   });
   const playing = { queue, index: 5, nowPlaying: queue[5]!.track, status: 'playing' };
   subscribe.mock.calls[0]![0](playing, playing);
-  expect(recordPlay).not.toHaveBeenCalled();
+  expect(recordPlays).not.toHaveBeenCalled();
   expect(acknowledgeIosPlay).not.toHaveBeenCalled();
   finish();
   await refresh;
-  expect(recordPlay).toHaveBeenCalledTimes(next === 'A' ? 1 : 0);
+  expect(recordPlays).toHaveBeenCalledTimes(next === 'A' ? 1 : 0);
   expect(acknowledgeIosPlay).toHaveBeenCalledExactlyOnceWith(queue[5]!.entryId);
 });

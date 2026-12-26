@@ -23,6 +23,7 @@ const overlayLink = 'absolute inset-0 z-1 rounded-[inherit]';
 /** Artist names as links where YouTube links them, else the given subtitle. */
 function Byline({ item }: { item: MusicItem }) {
   const linked = item.artists.some((a) => a.id);
+  if (config.ios && !linked && isPlayable(item) && item.artists.length) return <>{item.artists.map((a) => a.name).join(', ')}</>;
   if (!linked || item.kind === 'album' || item.kind === 'playlist') return <>{item.subtitle}</>;
   return (
     <>

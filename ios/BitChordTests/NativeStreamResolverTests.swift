@@ -50,7 +50,9 @@ final class NativeStreamResolverTests: XCTestCase {
     func testTemporaryPlaylistFailureKeepsHLSOnlyTrackRetryable() async throws {
         let response = try player(["hlsManifestUrl": master])
         let subject = resolver { request in
-            request.url?.host == "www.youtube.com" ? (response, 200) : (Data(), 503)
+            if request.url?.host == "www.youtube.com" { return (response, 200) }
+            XCTAssertEqual(request.timeoutInterval, 5)
+            return (Data(), 503)
         }
         await expect(.transient, from: subject)
     }
@@ -84,8 +86,7 @@ final class NativeStreamResolverTests: XCTestCase {
         let first = try XCTUnwrap(subject.identity(channel: slot, profile: firstProfile))
         jar.append(try cookie("SIDCC", "rotating"))
         jar.reverse()
-        let same = await subject.validate(first)
-        XCTAssertTrue(same)
+        try await subject.validate(first)
         _ = try await subject.resolveSource(videoId: video, signed: true, identity: first)
         XCTAssertEqual(sent, 1)
 
@@ -122,6 +123,82 @@ final class NativeStreamResolverTests: XCTestCase {
         } catch { XCTAssertEqual(error as? NativeStreamError, .verification) }
         XCTAssertFalse(subject.isCurrent(second))
         XCTAssertEqual(sent, 3)
+    }
+
+    func testPreparedSongCannotHangOrUseALateCookieSnapshot() async throws {
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: "SAPISID", .value: "fixture", .domain: ".youtube.com", .path: "/"
+        ]))
+        var delayed: CheckedContinuation<[HTTPCookie], Never>?
+        var stall = false
+        let subject = NativeStreamResolver(cookieJar: CookieJar(), timeout: 100_000_000, cookies: {
+            if stall { return await withCheckedContinuation { delayed = $0 } }
+            return [cookie]
+        })
+        let token = await subject.sessionToken()
+        let confirmed = await subject.confirm(session: try XCTUnwrap(token), channel: "0:own",
+                                              profile: String(repeating: "a", count: 64))
+        XCTAssertTrue(confirmed)
+        let identity = try XCTUnwrap(subject.currentIdentity)
+        stall = true
+        do {
+            try await subject.validate(identity)
+            XCTFail("Accepted an unchecked item")
+        } catch { XCTAssertEqual(error as? NativeStreamError, .transient) }
+        stall = false
+        try await subject.validate(identity)
+        // A late answer from the stalled read must not replace a new one.
+        try XCTUnwrap(delayed).resume(returning: [])
+        await Task.yield()
+        XCTAssertTrue(subject.isCurrent(identity))
+        delayed = nil
+        stall = true
+        let cancelled = Task { try await subject.validate(identity) }
+        await Task.yield()
+        cancelled.cancel()
+        do {
+            try await cancelled.value
+            XCTFail("Used a cancelled cookie check")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        delayed?.resume(returning: [])
+        XCTAssertTrue(subject.isCurrent(identity))
+    }
+
+    func testSlowCookieBeforeRequestNeverSendsOrInvalidatesTheSignedSelection() async throws {
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: "SAPISID", .value: "fixture", .domain: ".youtube.com", .path: "/"
+        ]))
+        var stall = false
+        var sent = 0
+        let subject = NativeStreamResolver(cookieJar: CookieJar(), timeout: 100_000_000, cookies: {
+            if stall {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                return []
+            }
+            return [cookie]
+        }) { request in
+            let url = try XCTUnwrap(request.url)
+            let ok = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            if url.path == "/sw.js_data" { return (try Self.session(), ok) }
+            sent += 1
+            XCTAssertNotNil(request.value(forHTTPHeaderField: "Authorization"))
+            return (Data("{}".utf8), ok)
+        }
+        let token = await subject.sessionToken()
+        let confirmed = await subject.confirm(session: try XCTUnwrap(token), channel: "0:own",
+                                              profile: String(repeating: "c", count: 64))
+        XCTAssertTrue(confirmed)
+        let identity = try XCTUnwrap(subject.currentIdentity)
+        stall = true
+        do {
+            _ = try await subject.youtube(player: true, body: [:], identity: identity)
+            XCTFail("Sent without a verified cookie snapshot")
+        } catch { XCTAssertEqual(error as? NativeStreamError, .transient) }
+        XCTAssertEqual(sent, 0)
+        stall = false
+        _ = try await subject.youtube(player: true, body: [:], identity: identity)
+        XCTAssertEqual(sent, 1)
+        XCTAssertTrue(subject.isCurrent(identity))
     }
 
     func testSignedHeadersStayOnYouTubeAndUseSelectedChannel() throws {
@@ -195,7 +272,11 @@ final class NativeStreamResolverTests: XCTestCase {
             ["mimeType": "audio/webm", "url": file + "/opus", "bitrate": 512000]
         ]
         let response = try player(["adaptiveFormats": formats, "hlsManifestUrl": master])
-        let subject = resolver { $0.url?.host == "www.youtube.com" ? (response, 200) : (Data(), 503) }
+        let subject = resolver { request in
+            if request.url?.host == "www.youtube.com" { return (response, 200) }
+            XCTAssertEqual(request.timeoutInterval, 2.5)
+            throw URLError(.timedOut)
+        }
         let source = try await subject.resolveSource(videoId: video, signed: false)
         XCTAssertEqual(source.url.absoluteString, file)
         let encrypted = try player(["adaptiveFormats": [["mimeType": mime, "signatureCipher": "fixture"]]])
@@ -247,6 +328,57 @@ final class NativeStreamResolverTests: XCTestCase {
         XCTAssertEqual(calls, 1)
         _ = try await subject.resolveSource(videoId: video, signed: false)
         XCTAssertEqual(calls, 2, "A later refresh needs a fresh URL")
+    }
+
+    func testWarmSessionAndRapidSelectionsShareOnlyThePublicBootstrap() async throws {
+        var paths: [String] = []
+        var visitorCalls = 0
+        let response = try player(["adaptiveFormats": [["url": file, "mimeType": "audio/mp4; codecs=mp4a"]]])
+        let subject = NativeStreamResolver(cookieJar: CookieJar(), cookies: {
+            XCTFail("A public warm-up must not read the cookie jar")
+            return []
+        }) { request in
+            let url = try XCTUnwrap(request.url)
+            paths.append(url.path)
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+            let ok = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            if url.path == "/sw.js_data" {
+                visitorCalls += 1
+                try await Task.sleep(nanoseconds: 150_000_000)
+                return (try Self.session(), ok)
+            }
+            return (response, ok)
+        }
+        let warming = Task { await subject.warmSession() }
+        let cancelled = Task { try await subject.resolveSource(videoId: "aaaaaaaaaaa", signed: false) }
+        let last = Task { try await subject.resolveSource(videoId: video, signed: false) }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        cancelled.cancel()
+        _ = await cancelled.result
+        await warming.value
+        _ = try await last.value
+        await subject.warmSession()
+        XCTAssertEqual(visitorCalls, 1)
+        XCTAssertEqual(paths, ["/sw.js_data", "/youtubei/v1/player"])
+        _ = try await subject.resolveSource(videoId: video, signed: false)
+        XCTAssertEqual(paths, ["/sw.js_data", "/youtubei/v1/player", "/youtubei/v1/player"])
+    }
+
+    func testFailedWarmupDoesNotPoisonFirstTapOrStartAPlayer() async throws {
+        var paths: [String] = []
+        let response = try player(["adaptiveFormats": [["url": file, "mimeType": "audio/mp4; codecs=mp4a"]]])
+        let subject = NativeStreamResolver(cookieJar: CookieJar(), fetch: { request in
+            let url = try XCTUnwrap(request.url)
+            paths.append(url.path)
+            if paths.count == 1 { throw URLError(.networkConnectionLost) }
+            let ok = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (url.path == "/sw.js_data" ? try Self.session() : response, ok)
+        })
+        await subject.warmSession()
+        await subject.warmSession()
+        XCTAssertEqual(paths, ["/sw.js_data"])
+        _ = try await subject.resolveSource(videoId: video, signed: false)
+        XCTAssertEqual(paths, ["/sw.js_data", "/sw.js_data", "/youtubei/v1/player"])
     }
 
     func testTimeoutIsBoundedAndNextLookupCanStart() async throws {

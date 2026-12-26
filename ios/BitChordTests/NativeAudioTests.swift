@@ -2,6 +2,21 @@ import AVFoundation
 import XCTest
 @testable import BitChord
 
+/// Exercise real AVPlayer decoding and seeks even on runners where YouTube
+/// asks for verification. Only the test's item factory knows this file.
+func makeSilentAudioFixture() throws -> URL {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    let file = try AVAudioFile(forWriting: path, settings: [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+    ])
+    let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 16000 * 30))
+    samples.frameLength = samples.frameCapacity
+    samples.floatChannelData?[0].initialize(repeating: 0, count: Int(samples.frameLength))
+    try file.write(from: samples)
+    return path
+}
+
 @MainActor
 final class NativeAudioTests: XCTestCase {
     private let media = "https://rr1.example.googlevideo.com/videoplayback"
@@ -18,21 +33,6 @@ final class NativeAudioTests: XCTestCase {
         }
     }
 
-    /// Exercise real AVPlayer decoding and seeks even on runners where YouTube
-    /// asks for verification. Only the test's item factory knows this file.
-    private func makeAudio() throws -> URL {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-        let file = try AVAudioFile(forWriting: path, settings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
-        ])
-        let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 16000 * 30))
-        samples.frameLength = samples.frameCapacity
-        samples.floatChannelData?[0].initialize(repeating: 0, count: Int(samples.frameLength))
-        try file.write(from: samples)
-        return path
-    }
-
     private func waitFor(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(15)
         while !condition() {
@@ -45,7 +45,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testRestoreAndSeekBeforePlay() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         var events: [[String: Any]] = []
         let player = NativeAudioPlayer(hold: BackgroundHold(), makeItem: { _ in AVPlayerItem(url: path) }) { events.append($0) }
         defer { player.reset(); try? FileManager.default.removeItem(at: path) }
@@ -75,7 +75,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testRouteLossDuringLookupAndWebProcessRestart() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         let center = NotificationCenter()
         var events: [[String: Any]] = []
         let player = NativeAudioPlayer(hold: BackgroundHold(), center: center, makeItem: { _ in AVPlayerItem(url: path) }) {
@@ -106,7 +106,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testDelayedEndRetainsRouteAndPreventsRepeatAfterUnplug() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         let item = AVPlayerItem(url: path)
         let center = NotificationCenter()
         var events: [[String: Any]] = []
@@ -148,7 +148,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testNativeSleepAlarmWhileWebKitIsGoneAndLaterExplicitPlay() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         var events: [[String: Any]] = []
         let player = NativeAudioPlayer(hold: BackgroundHold(), makeItem: { _ in AVPlayerItem(url: path) }) { events.append($0) }
         defer { player.reset(); try? FileManager.default.removeItem(at: path) }
@@ -170,7 +170,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testAfterTrackIsConsumedOnceAndMarkedOnReattach() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         let item = AVPlayerItem(url: path)
         var events: [[String: Any]] = []
         let player = NativeAudioPlayer(hold: BackgroundHold(), makeItem: { _ in item }) { events.append($0) }
@@ -202,7 +202,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testSleepTimerReplacementCancellationAndLookupInFlight() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         var events: [[String: Any]] = []
         let player = NativeAudioPlayer(hold: BackgroundHold(), makeItem: { _ in AVPlayerItem(url: path) }) { events.append($0) }
         defer { player.reset(); try? FileManager.default.removeItem(at: path) }
@@ -225,7 +225,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testSleepSurvivesMediaResetAndBlocksInterruptionResume() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         var events: [[String: Any]] = []
         let center = NotificationCenter()
         let player = NativeAudioPlayer(hold: BackgroundHold(), center: center, makeItem: { _ in AVPlayerItem(url: path) }) {
@@ -257,7 +257,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testStandbyAndStaleControls() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         var events: [[String: Any]] = []
         let player = NativeAudioPlayer(hold: BackgroundHold(), makeItem: { _ in AVPlayerItem(url: path) }) { events.append($0) }
         defer { player.reset(); try? FileManager.default.removeItem(at: path) }
@@ -285,7 +285,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testInterruptionResumesOnlyWhenRecommendedAndStillWanted() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         var events: [[String: Any]] = []
         let center = NotificationCenter()
         let player = NativeAudioPlayer(hold: BackgroundHold(), center: center, makeItem: { _ in AVPlayerItem(url: path) }) {
@@ -320,7 +320,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testResumeAfterEndAndPauseOnRouteLossOrMediaReset() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         var events: [[String: Any]] = []
         let center = NotificationCenter()
         let player = NativeAudioPlayer(hold: BackgroundHold(), center: center, makeItem: { _ in AVPlayerItem(url: path) }) {
@@ -354,7 +354,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testPauseDuringRecoveryDoesNotRestartFailedItem() async throws {
-        let path = try makeAudio()
+        let path = try makeSilentAudioFixture()
         var events: [[String: Any]] = []
         let center = NotificationCenter()
         let item = AVPlayerItem(url: path)

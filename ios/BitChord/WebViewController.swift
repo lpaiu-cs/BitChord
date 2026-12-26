@@ -117,6 +117,7 @@ final class WebViewController: UIViewController {
             self.audioPlayer.networkChanged(available: self.network.available,
                                             metered: self.network.expensive || self.network.constrained)
             self.emitToPage("network.changed", data: self.network.state)
+            self.warmPlayback()
         }
         network.start()
         NotificationCenter.default.addObserver(self, selector: #selector(cameToForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -161,7 +162,14 @@ final class WebViewController: UIViewController {
         webView.evaluateJavaScript(script, in: nil, in: world) { _ in }
     }
 
+    private func warmPlayback() {
+        guard network.hasPath, network.available, !network.expensive, !network.constrained,
+              UIApplication.shared.applicationState != .background else { return }
+        Task { await streamResolver.warmSession() }
+    }
+
     @objc private func cameToForeground() {
+        warmPlayback()
         hold.release()
         guard let url = reloadOnForeground else {
             audioPlayer.sync()

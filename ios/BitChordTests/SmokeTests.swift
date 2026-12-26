@@ -1,12 +1,12 @@
+import AVFoundation
 import WebKit
 import XCTest
 @testable import BitChord
 
 /// Runs in the app on a simulator (ios.yml on CI): the page loads from the
 /// bundle, the bridge answers it, the proxy carries requests with their
-/// bodies, and a track starts. YouTube may refuse a CI machine's address
-/// outright ("confirm you're not a bot"); that skips the playback test rather
-/// than failing it.
+/// bodies, and a track starts. Use local audio by default so a live
+/// verification prompt can't skip the player and WebKit recovery checks.
 @MainActor
 final class SmokeTests: XCTestCase {
     private var controller: WebViewController!
@@ -219,8 +219,88 @@ final class SmokeTests: XCTestCase {
         XCTAssertEqual(available, true)
     }
 
+    /// Exercise an actual Home tap through WKWebView, the message bridge,
+    /// Swift's retry policy and AVPlayer without depending on a live song.
+    func testPersonalizedHomePlaysThroughATemporaryFailure() async throws {
+        let lookups = try await withLocalPlayback(failFirst: true) { try await checkPersonalizedHome() }
+        XCTAssertEqual(lookups.filter { $0 == "homepick003" }.count, 2)
+    }
+
+    private func checkPersonalizedHome() async throws {
+        let web = controller.webView!
+        let content = web.configuration.userContentController
+        // Scope the script to this single test navigation. Removing all
+        // scripts would also remove the app's isolated bridge world.
+        let path = "?home-fixture=" + UUID().uuidString
+        let source = """
+            if (location.search === '\(path)') {
+              const storage = new Map();
+              const song = (n, name) => ({
+                videoId: 'homepick00' + n, title: '기록 ' + n, artists: [{ name, id: null }],
+                album: null, durationSec: 30, thumbnail: null, explicit: false, index: null, plays: null
+              });
+              storage.set('bitchord:ios:history:anonymous', JSON.stringify({
+                enabled: true, searches: [], tracks: [song(1, '두번째'), song(2, '바다')],
+                listening: { homepick002: { count: 8, sustained: 6, lastPlayedAt: Date.now() } }
+              }));
+              storage.set('bitchord:player', JSON.stringify({autoplay: false}));
+              Storage.prototype.getItem = key => storage.get(key) ?? null;
+              Storage.prototype.setItem = (key, value) => storage.set(key, String(value));
+              Storage.prototype.removeItem = key => storage.delete(key);
+              window.homeQueries = [];
+              const fetch = window.fetch;
+              window.fetch = async (input, init) => {
+                const url = new URL(input.url ?? input, location.href);
+                if (url.pathname !== '/youtubei/v1/search') return fetch(input, init);
+                const term = JSON.parse(init.body).query;
+                homeQueries.push(term);
+                if (!term.startsWith('바다')) return new Response('', {status: 503});
+                const contents = [2, 3, 4, 5, 6].map(n => ({videoRenderer: {
+                  videoId: 'homepick00' + n, title: {simpleText: n === 2 ? '기록 2' : '새 추천곡 ' + n},
+                  thumbnail: {thumbnails: []}, ownerText: {runs: [{text: '바다 - Topic'}]},
+                  lengthText: {simpleText: '3:20'}
+                }}));
+                return Response.json({contents: {sectionListRenderer: {contents: [{itemSectionRenderer: {contents}}]}}});
+              };
+            }
+            """
+        content.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        web.load(URLRequest(url: URL(string: "bitchord://app/home" + path)!))
+        try await waitFor("document.querySelector('section[aria-label=\"For You\"]')?.innerText.includes('새 추천곡 3')", timeout: 20)
+        let correct = try await evaluate("""
+            return homeQueries.length === 2 && homeQueries.every(q => ['바다 official audio', '두번째 official audio'].includes(q)) &&
+               !document.querySelector('section[aria-label="For You"]').innerText.includes('기록 2') &&
+               document.querySelector('section[aria-label="Listen Again"]').innerText.includes('기록 2') &&
+               document.querySelector('section[aria-label="Recently Played"]').innerText.includes('기록 1');
+            """) as? Bool
+        XCTAssertEqual(correct, true)
+        let shot = XCTAttachment(image: try await web.takeSnapshot(configuration: nil))
+        shot.name = "Home with listening history"
+        shot.lifetime = .keepAlways
+        add(shot)
+        _ = try await evaluate("""
+            window.received = [];
+            window.bitchordIOS.onAudio(e => received.push(e));
+            [...document.querySelectorAll('section[aria-label="For You"] button')].find(b => b.textContent === '새 추천곡 3').click();
+            return true;
+            """)
+        try await waitFor("received.some(e => e.event === 'time' && e.videoId === 'homepick003' && e.position >= 1)", timeout: 12)
+        let count = try await evaluate("return JSON.parse(localStorage.getItem('bitchord:ios:history:anonymous')).listening.homepick003.count") as? Int
+        XCTAssertEqual(count, 1)
+        web.load(URLRequest(url: URL(string: "bitchord://app/debug")!))
+        try await waitFor("location.pathname === '/debug' && !!window.bitchordIOS && !window.homeQueries", timeout: 10)
+    }
+
     func testATrackPlays() async throws {
-        // The Debug page's test set: its first button plays a track through the whole engine.
+        if ProcessInfo.processInfo.environment["BITCHORD_LIVE_AUDIO_TEST"] == "1" {
+            try await checkTrackPlayback(live: true)
+        } else {
+            let lookups = try await withLocalPlayback { try await checkTrackPlayback(live: false) }
+            XCTAssertEqual(lookups.filter { $0 == "silentqa001" }.count, 1)
+        }
+    }
+
+    private func checkTrackPlayback(live: Bool) async throws {
         controller.webView.load(URLRequest(url: URL(string: "bitchord://app/debug")!))
         try await waitFor("location.pathname === '/debug' && document.readyState === 'complete'", timeout: 60)
         try await waitFor("!!document.querySelector('[data-testid=track-log]') && !!document.querySelector('li button code')", timeout: 30)
@@ -235,9 +315,20 @@ final class SmokeTests: XCTestCase {
               window.webAudioStarted = true;
               return play.call(this);
             };
-            document.querySelector('li button code').closest('button').click();
             return true;
             """)
+        if live {
+            _ = try await evaluate("document.querySelector('li button code').closest('button').click(); return true")
+        } else {
+            _ = try await evaluate("""
+                const input = document.querySelector('main form input');
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'silentqa001');
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                return true;
+                """)
+            try await waitFor("!!document.querySelector('main form button:enabled')", timeout: 5)
+            _ = try await evaluate("document.querySelector('main form').requestSubmit(); return true")
+        }
 
         let deadline = Date().addingTimeInterval(90)
         var log = ""
@@ -289,7 +380,7 @@ final class SmokeTests: XCTestCase {
             return
         }
         // Only the bot check is about this machine; any other refusal is a finding.
-        if log.range(of: "not a bot", options: .regularExpression) != nil {
+        if live, log.range(of: "not a bot", options: .regularExpression) != nil {
             guard !log.contains("age-restricted"), !log.contains("not asking again for 10 minutes") else {
                 return XCTFail("YouTube verification was treated as a track restriction:\n\(log)")
             }
@@ -299,6 +390,47 @@ final class SmokeTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// Only the HTTP responses and media file are fixtures. This includes
+    /// the real native session bootstrap, player parser and queue in the test.
+    private func withLocalPlayback(failFirst: Bool = false, _ run: () async throws -> Void) async throws -> [String] {
+        let file = try makeSilentAudioFixture()
+        let original = controller.audioPlayer
+        var lookups: [String] = []
+        let resolver = NativeStreamResolver(cookieJar: CookieJar(), fetch: { request in
+            let url = try XCTUnwrap(request.url)
+            var status = 200
+            let data: Data
+            switch url.lastPathComponent {
+            case "sw.js_data":
+                data = try NativeStreamResolverTests.session()
+            case "player":
+                let body = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any]
+                let id = try XCTUnwrap(body?["videoId"] as? String)
+                lookups.append(id)
+                if failFirst && lookups.count == 1 { status = 503 }
+                data = try JSONSerialization.data(withJSONObject: [
+                    "playabilityStatus": ["status": "OK"],
+                    "videoDetails": ["videoId": id, "title": "Silent fixture", "author": "QA", "lengthSeconds": "30"],
+                    "streamingData": ["adaptiveFormats": [["mimeType": "audio/mp4; codecs=mp4a", "url": "https://fixture.googlevideo.com/file"]]]
+                ] as [String: Any])
+            default:
+                data = Data("{}".utf8)
+            }
+            return (data, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+        })
+        controller.audioPlayer = NativeAudioPlayer(hold: controller.hold, makeItem: { _ in AVPlayerItem(url: file) },
+                                                   resolver: resolver) { [weak controller] event in
+            controller?.emitToPage("audio.event", data: event)
+        }
+        defer {
+            controller.audioPlayer.reset()
+            controller.audioPlayer = original
+            try? FileManager.default.removeItem(at: file)
+        }
+        try await run()
+        return lookups
+    }
 
     private func appController() async throws -> WebViewController {
         let deadline = Date().addingTimeInterval(30)

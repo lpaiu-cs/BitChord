@@ -656,6 +656,9 @@ function hintOf(track: Track, aliasVideoIds?: string[]): NowPlaying {
 
 /** How long a row waits for its audio version before playing the video's own audio. */
 const MUSIC_ONLY_TIMEOUT_MS = 15_000;
+// A catalogue match is optional. Never leave a deliberate tap silent for
+// the entire speculative lookup window when Swift can already play the row.
+const IOS_MUSIC_ONLY_TAP_MS = 2_500;
 
 /** Videos already answered, so a crossfade waits for the answer instead of starting the video. */
 const musicOnlyAnswered = new Set<string>();
@@ -667,16 +670,25 @@ function musicOnlyActive(): boolean {
 }
 
 /** The catalogue cut of [videoId], through the same cached lookup the player menu uses. */
-function musicOnlyCut(videoId: string): Promise<Track | null> {
-  return Promise.race([
-    queryClient.fetchQuery({
-      queryKey: ['music', 'audio-version', videoId],
-      queryFn: async () => (await import('@/data/music/api')).fetchAudioVersion(videoId),
-      staleTime: Infinity,
-      retry: 0,
-    }),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), MUSIC_ONLY_TIMEOUT_MS)),
-  ]).catch(() => null);
+async function musicOnlyCut(videoId: string, tap: boolean): Promise<Track | null | undefined> {
+  const native = config.ios && audioBridge()?.nativeQueue;
+  const timeout = tap && native ? IOS_MUSIC_ONLY_TAP_MS : MUSIC_ONLY_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      queryClient.fetchQuery({
+        queryKey: ['music', 'audio-version', videoId],
+        queryFn: async () => (await import('@/data/music/api')).fetchAudioVersion(videoId),
+        staleTime: Infinity,
+        retry: 0,
+      }),
+      new Promise<null | undefined>((resolve) => { timer = setTimeout(() => resolve(native ? undefined : null), timeout); }),
+    ]);
+  } catch {
+    return native ? undefined : null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -706,7 +718,10 @@ function convertMusicOnly(at: number): Promise<void> {
   if (running) return running;
   const run = (async () => {
     try {
-      const cut = await musicOnlyCut(videoId);
+      const cut = await musicOnlyCut(videoId, selection !== null);
+      // A late answer can still warm the next selection. It cannot change
+      // this queue entry after the original has been handed to the player.
+      if (cut === undefined) return;
       if (!cut || cut.videoId === videoId) {
         musicOnlyAnswered.add(videoId);
         console.warn('[music-only] no audio version for', videoId);

@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/lib/queryClient';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { ensureYtAuth, ytAuthQueryKey } from '@/extension/useYtAuth';
-import { clearDeviceHistory, forgetPlay, recordPlay, recordSearch, setDeviceHistoryEnabled } from './deviceHistory';
+import { clearDeviceHistory, forgetPlay, recordPlays, recordSearch, recordSustainedPlay, rememberRating, rememberRelated, setDeviceHistoryEnabled } from './deviceHistory';
 import type { Track } from './types';
 
+const recordPlay = (track: Track, starts = 1) => recordPlays(Array<Track>(starts).fill(track));
 const track = (n: number): Track => ({
   videoId: String(n).padStart(11, '0'), title: 'Song ' + n, artists: [{ name: 'IU', id: null }], album: null,
   thumbnail: null, durationSec: 201, index: 9, plays: null, explicit: false, historyToken: 'private',
@@ -29,6 +30,107 @@ beforeEach(() => {
 });
 
 describe('device history', () => {
+  it('merges a detached queue once with the latest metadata, last-heard order and true play counts', () => {
+    recordPlay(track(0));
+    recordPlay(track(1));
+    const writes = vi.spyOn(localStorage, 'setItem');
+    recordPlays([track(1), track(2), track(2), track(3), { ...track(1), title: 'Latest' }]);
+    expect(writes).toHaveBeenCalledTimes(1);
+    const { tracks, listening } = saved();
+    expect(tracks.map((t: Track) => t.title)).toEqual(['Latest', 'Song 3', 'Song 2', 'Song 0']);
+    expect(tracks.map((t: Track) => listening[t.videoId].count)).toEqual([3, 1, 2, 1]);
+  });
+
+  it('bounds local ratings, ignores late account responses and clears them with listening history', () => {
+    queryClient.setQueryData(ytAuthQueryKey, channel);
+    const userKey = 'bitchord:ios:history:channel';
+    recordPlay(track(1));
+    setDeviceHistoryEnabled(false);
+    rememberRating('channel', track(1).videoId, 'LIKE');
+    setDeviceHistoryEnabled(true);
+    rememberRating('other', track(1).videoId, 'LIKE');
+    expect(saved(userKey).ratings).toBeUndefined();
+    for (let n = 1; n <= 201; n++) rememberRating('channel', track(n).videoId, 'DISLIKE');
+    expect(Object.keys(saved(userKey).ratings)).toHaveLength(200);
+    expect(saved(userKey).ratings[track(1).videoId]).toBeUndefined();
+    queryClient.clear();
+    signedOut();
+    recordPlay(track(1));
+    rememberRating('channel', track(1).videoId, 'LIKE');
+    expect(saved().ratings).toBeUndefined();
+    queryClient.setQueryData(ytAuthQueryKey, channel);
+    rememberRating('channel', track(2).videoId, 'INDIFFERENT');
+    expect(saved(userKey).ratings[track(2).videoId]).toBeUndefined();
+    expect(saved(userKey).ratings[track(3).videoId]).toBe('DISLIKE');
+    clearDeviceHistory('tracks');
+    expect(saved(userKey).ratings).toBeUndefined();
+    rememberRating('channel', track(3).videoId, 'LIKE');
+    expect(saved(userKey).ratings).toBeUndefined();
+  });
+
+  it('uses existing rows as one known start and retains counts, never play tokens, across relaunches', () => {
+    const legacy = track(1);
+    localStorage.setItem(storageKey, JSON.stringify({ tracks: [legacy], searches: [] }));
+    recordPlay(track(1));
+    recordSustainedPlay('anonymous', legacy.videoId);
+    queryClient.clear();
+    signedOut();
+    recordPlay(track(1), 3);
+    recordSearch('query');
+    clearDeviceHistory('searches');
+    expect(saved().listening[legacy.videoId]).toMatchObject({ count: 5, sustained: 1, lastPlayedAt: expect.any(Number) });
+    expect(saved().tracks).toHaveLength(1);
+    expect(saved().tracks[0]).not.toHaveProperty('historyToken');
+    expect(saved().tracks[0]).not.toHaveProperty('count');
+    forgetPlay(legacy.videoId);
+    recordSustainedPlay('anonymous', legacy.videoId);
+    expect(saved().listening[legacy.videoId]).toBeUndefined();
+    recordPlay(legacy);
+    expect(saved().listening[legacy.videoId].count).toBe(1);
+    clearDeviceHistory('tracks');
+    expect(saved().listening).toBeUndefined();
+  });
+
+  it('rejects stale progress and related songs after a pause, removal or profile switch', () => {
+    const seed = track(1).videoId;
+    recordPlay(track(1));
+    const related = () => queryClient.getQueryData<{ related?: unknown[] }>([storageKey])?.related ?? [];
+    rememberRelated('anonymous', track(0).videoId, [track(2)]);
+    expect(related()).toEqual([]);
+    setDeviceHistoryEnabled(false);
+    recordSustainedPlay('anonymous', seed);
+    rememberRelated('anonymous', seed, [track(2)]);
+    expect(related()).toEqual([]);
+    setDeviceHistoryEnabled(true);
+    queryClient.setQueryData(ytAuthQueryKey, channel);
+    recordPlay(track(1));
+    recordSustainedPlay('anonymous', seed);
+    rememberRelated('anonymous', seed, [track(2)]);
+    expect(related()).toEqual([]);
+    expect(saved('bitchord:ios:history:channel').listening[seed].sustained).toBe(0);
+    signedOut();
+    expect(saved().listening[seed].sustained).toBe(0);
+    rememberRelated('anonymous', seed, [track(2)]);
+    recordSearch('test');
+    expect(related()).toHaveLength(1);
+    expect(saved().related).toBeUndefined();
+    forgetPlay(seed);
+    expect(related()).toEqual([]);
+    rememberRelated('anonymous', seed, [track(3)]);
+    expect(related()).toEqual([]);
+  });
+
+  it('recovers from malformed old device rows and invalid counters without losing valid tracks', () => {
+    localStorage.setItem(storageKey, JSON.stringify({
+      tracks: [track(1), { ...track(2), artists: [null] }, null], searches: [42, 'ok'],
+      listening: { [track(1).videoId]: { count: -5 }, [track(2).videoId]: { count: 100, lastPlayedAt: 5 } },
+    }));
+    recordPlay(track(1));
+    expect(saved().tracks).toHaveLength(1);
+    expect(saved().searches).toEqual(['ok']);
+    expect(Object.keys(saved().listening)).toEqual([track(1).videoId]);
+    expect(saved().listening[track(1).videoId].count).toBe(2);
+  });
   it('never uses a recycled channel selector as a storage key, even for an older bridge', () => {
     queryClient.setQueryData(ytAuthQueryKey, channel);
     recordPlay(track(1));
@@ -84,6 +186,9 @@ describe('device history', () => {
     recordPlay({ ...track(9), unavailable: 'missing' });
     const { tracks } = saved();
     expect(tracks).toHaveLength(200);
+    expect(Object.keys(saved().listening)).toHaveLength(200);
+    expect(saved().listening[track(0).videoId]).toBeUndefined();
+    expect(saved().listening[track(101).videoId]?.count).toBe(2);
     expect(tracks.slice(0, 2).map((t: Track) => t.title)).toEqual(['Song 101', 'Song 201']);
     expect(tracks.at(-1).title).toBe('Song 2');
     expect(tracks[0]).not.toHaveProperty('historyToken');

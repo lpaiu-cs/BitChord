@@ -1,16 +1,37 @@
-import { useQuery } from '@tanstack/react-query';
+import { skipToken, useQuery } from '@tanstack/react-query';
 import { confirmedYtIdentity, useYtAuth } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import type { Track } from './types';
+
+export interface Listening {
+  count: number;
+  sustained: number;
+  lastPlayedAt: number;
+}
+
+export type Ratings = Record<string, 'LIKE' | 'DISLIKE'>;
 
 interface DeviceHistory {
   enabled: boolean;
   tracks: Track[];
   searches: string[];
+  // Keep private signals separate from Track. A track can be copied into
+  // the queue, shared with native playback or shown in another list.
+  listening?: Record<string, Listening>;
+  ratings?: Ratings;
+  // A small in-memory pool from normal radio requests. Not a second history.
+  related?: { seed: string; tracks: Track[] }[];
 }
 
 const empty: DeviceHistory = { enabled: true, tracks: [], searches: [] };
 const key = (identity: string) => 'bitchord:ios:history:' + identity;
+const HISTORY_LIMIT = 200;
+const videoID = /^[\w-]{11}$/;
+
+export function isHistoryTrack(track: Track): boolean {
+  return !!track && typeof track.videoId === 'string' && videoID.test(track.videoId) && typeof track.title === 'string' && !!track.title.trim() &&
+    !track.unavailable && Array.isArray(track.artists) && track.artists.every((a) => typeof a?.name === 'string');
+}
 
 // Keep signed-out and per-channel records separate from each other and
 // from the account's watch history. There is no network query or upload.
@@ -18,10 +39,29 @@ function read(key: string): DeviceHistory {
   try {
     const data = JSON.parse(localStorage.getItem(key) ?? 'null');
     if (Array.isArray(data?.tracks) && Array.isArray(data.searches)) {
+      const seen = new Set<string>();
+      const tracks: Track[] = data.tracks.filter((t: Track) =>
+        isHistoryTrack(t) && !seen.has(t.videoId) && seen.add(t.videoId)).slice(0, HISTORY_LIMIT);
+      const listening: Record<string, Listening> = {};
+      for (const { videoId } of tracks) {
+        const stats = data.listening?.[videoId];
+        if (!Number.isSafeInteger(stats?.count) || stats.count < 1 || !Number.isFinite(stats.lastPlayedAt)) continue;
+        const { count, lastPlayedAt } = stats;
+        const sustained = Number.isSafeInteger(stats.sustained) ? Math.max(0, Math.min(count, stats.sustained)) : 0;
+        listening[videoId] = { count, lastPlayedAt, sustained };
+      }
+      const ratings: Ratings = {};
+      if (tracks.length && data.ratings && typeof data.ratings === 'object') {
+        for (const [id, value] of Object.entries(data.ratings).slice(-HISTORY_LIMIT)) {
+          if (videoID.test(id) && (value === 'LIKE' || value === 'DISLIKE')) ratings[id] = value;
+        }
+      }
       return {
         enabled: data.enabled !== false,
-        tracks: data.tracks.filter((t: Track) => t?.videoId && typeof t.title === 'string' && Array.isArray(t.artists)),
-        searches: data.searches.filter((s: unknown) => typeof s === 'string'),
+        tracks,
+        ...(Object.keys(listening).length && { listening }),
+        ...(Object.keys(ratings).length && { ratings }),
+        searches: data.searches.filter((s: unknown) => typeof s === 'string').slice(0, 12),
       };
     }
   } catch {
@@ -34,13 +74,13 @@ export function useDeviceHistory() {
   const auth = useYtAuth();
   const id = auth.state === 'ready' ? auth.confirmedIdentity : null;
   const storageKey = id && key(id);
-  const { data } = useQuery({
+  const { data = empty } = useQuery<DeviceHistory>({
     queryKey: [storageKey ?? 'device-history-pending'],
+    queryFn: skipToken,
     initialData: () => storageKey ? read(storageKey) : empty,
-    enabled: false,
     gcTime: Infinity,
   });
-  return { ...data, ready: !!storageKey };
+  return { ...data, ready: !!storageKey, checking: auth.state !== 'unavailable' && !storageKey };
 }
 
 function edit(change: (history: DeviceHistory) => DeviceHistory) {
@@ -52,18 +92,88 @@ function edit(change: (history: DeviceHistory) => DeviceHistory) {
   if (next === before) return;
   queryClient.setQueryData([storageKey], next);
   try {
-    localStorage.setItem(storageKey, JSON.stringify(next));
+    localStorage.setItem(storageKey, JSON.stringify({ ...next, related: undefined }));
   } catch {
     // A full store still allows this session's history. Never interrupt audio.
   }
 }
 
-export function recordPlay(track: Track) {
-  if (!track.title || track.unavailable || !/^[\w-]{11}$/.test(track.videoId)) return;
-  // Playlist edit and account history tokens don't belong to a local row.
-  const { videoId, title, artists, album, thumbnail, durationSec, explicit } = track;
-  const row = { videoId, title, artists, album, thumbnail, durationSec, explicit, index: null, plays: null };
-  edit((h) => h.enabled ? { ...h, tracks: [row, ...h.tracks.filter((t) => t.videoId !== videoId)].slice(0, 200) } : h);
+// AVPlayer can return many entries after WebKit restarts. Merge the whole
+// batch (oldest first) in memory, then publish and write the profile once.
+export function recordPlays(plays: Track[]): boolean {
+  const counts = new Map<string, number>();
+  const recent: Track[] = [];
+  for (let i = plays.length - 1; i >= 0; i--) {
+    const track = plays[i]!;
+    if (!isHistoryTrack(track)) continue;
+    // Playlist edit and account history tokens don't belong to a local row.
+    const { videoId, title, artists, album, thumbnail, durationSec, explicit } = track;
+    if (!counts.has(videoId)) {
+      recent.push({ videoId, title, artists, album, thumbnail, durationSec, explicit, index: null, plays: null });
+    }
+    counts.set(videoId, (counts.get(videoId) ?? 0) + 1);
+  }
+  if (!recent.length) return false;
+  let recorded = false;
+  edit((h) => {
+    if (!h.enabled) return h;
+    recorded = true;
+    const tracks = [...recent, ...h.tracks.filter((t) => !counts.has(t.videoId))].slice(0, HISTORY_LIMIT);
+    const retained = new Set(tracks.map((t) => t.videoId));
+    const previous = new Set(h.tracks.map((t) => t.videoId));
+    const listening: Record<string, Listening> = {};
+    const lastPlayedAt = Date.now();
+    for (const { videoId } of tracks) {
+      const before = h.listening?.[videoId];
+      const starts = counts.get(videoId);
+      if (starts) {
+        // Older builds retained one row per video, without a count or date.
+        const count = before?.count ?? Number(previous.has(videoId));
+        listening[videoId] = {
+          count: Math.min(Number.MAX_SAFE_INTEGER, count + starts), sustained: before?.sustained ?? 0, lastPlayedAt,
+        };
+      } else if (before) listening[videoId] = before;
+    }
+    const related = h.related?.filter(({ seed }) => retained.has(seed));
+    return { ...h, tracks, listening, related };
+  });
+  return recorded;
+}
+
+// Only explicit, successful ratings in this app. A listener can dislike a
+// new pick straight from its menu, before it ever becomes a played track.
+export function rememberRating(owner: string | null, videoId: string, rating: 'LIKE' | 'DISLIKE' | 'INDIFFERENT') {
+  if (!owner || owner === 'anonymous' || confirmedYtIdentity() !== owner || !videoID.test(videoId)) return;
+  edit((h) => {
+    if (!h.enabled || !h.tracks.length) return h;
+    const ratings = { ...h.ratings };
+    delete ratings[videoId];
+    if (rating !== 'INDIFFERENT') ratings[videoId] = rating;
+    for (const id of Object.keys(ratings).slice(0, -HISTORY_LIMIT)) delete ratings[id];
+    return { ...h, ratings };
+  });
+}
+
+/** Only reuse recommendations for a song actually heard by this same profile.
+ * Never ask for a mix because someone opened Home. */
+export function rememberRelated(owner: string, seed: string, tracks: Track[]) {
+  if (confirmedYtIdentity() !== owner || !tracks.length) return;
+  const storageKey = key(owner);
+  queryClient.setQueryData<DeviceHistory>([storageKey], (h) => {
+    if (!h?.enabled || !h.tracks.some((t) => t.videoId === seed)) return undefined;
+    const other = h.related?.filter((r) => r.seed !== seed) ?? [];
+    return { ...h, related: [{ seed, tracks: tracks.slice(0, 16) }, ...other].slice(0, 6) };
+  });
+}
+
+/** A later playback sample must never recreate a deleted row or cross accounts. */
+export function recordSustainedPlay(owner: string, videoId: string) {
+  if (confirmedYtIdentity() !== owner) return;
+  edit((h) => {
+    const stats = h.listening?.[videoId];
+    if (!h.enabled || !stats || stats.sustained >= stats.count) return h;
+    return { ...h, listening: { ...h.listening, [videoId]: { ...stats, sustained: stats.sustained + 1 } } };
+  });
 }
 
 export function recordSearch(query: string) {
@@ -75,11 +185,22 @@ export function recordSearch(query: string) {
 }
 
 export function forgetPlay(videoId: string) {
-  edit((h) => ({ ...h, tracks: h.tracks.filter((t) => t.videoId !== videoId) }));
+  edit((h) => {
+    const listening = { ...h.listening };
+    delete listening[videoId];
+    const ratings = { ...h.ratings };
+    delete ratings[videoId];
+    const tracks = h.tracks.filter((t) => t.videoId !== videoId);
+    return { ...h, tracks, listening, ratings: tracks.length ? ratings : undefined,
+      related: h.related?.filter((r) => r.seed !== videoId)
+        .map((r) => ({ ...r, tracks: r.tracks.filter((t) => t.videoId !== videoId) })) };
+  });
 }
 
 export function clearDeviceHistory(field: 'searches' | 'tracks') {
-  edit((h) => ({ ...h, [field]: [] }));
+  edit((h) => field === 'tracks'
+    ? { ...h, tracks: [], listening: undefined, ratings: undefined, related: undefined }
+    : { ...h, searches: [] });
 }
 
 export function setDeviceHistoryEnabled(enabled: boolean) {

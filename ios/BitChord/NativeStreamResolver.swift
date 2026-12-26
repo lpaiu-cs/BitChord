@@ -24,7 +24,10 @@ final class NativeStreamResolver {
     private let store: KeyValueStore?
     private let fetch: Fetch
     private let timeout: UInt64
-    private var visitor: (data: String, webVersion: String)?
+    private typealias Visitor = (data: String, webVersion: String)
+    private var visitor: Visitor?
+    private var bootstrap: Task<Visitor, Error>?
+    private var warmed = false
 
     init(cookieJar: CookieJar, store: KeyValueStore? = nil, timeout: UInt64 = 15_000_000_000,
          cookies: (@MainActor () async -> [HTTPCookie])? = nil, fetch: Fetch? = nil) {
@@ -111,10 +114,35 @@ final class NativeStreamResolver {
         return currentIdentity == identity && permitsChannel(identity.channel)
     }
 
-    func validate(_ identity: Identity?) async -> Bool {
-        guard isCurrent(identity) else { return false }
-        _ = await sessionToken()
-        return isCurrent(identity)
+    func validate(_ identity: Identity?) async throws {
+        _ = try await verifiedCookies(for: identity)
+    }
+
+    private func verifiedCookies(for identity: Identity?) async throws -> [HTTPCookie] {
+        try Task.checkCancellation()
+        guard isCurrent(identity) else { throw NativeStreamError.verification }
+        // A prepared song may outlive the web process. A missing cookie
+        // callback must neither grant access nor stall Play indefinitely.
+        let (answers, continuation) = AsyncStream<[HTTPCookie]>.makeStream()
+        let reader = Task { [readCookies] in
+            guard !Task.isCancelled else { return }
+            let cookies = await readCookies()
+            continuation.yield(cookies)
+            continuation.finish()
+        }
+        let timer = Task {
+            do { try await Task.sleep(nanoseconds: min(timeout, 3_000_000_000)) } catch { return }
+            continuation.finish()
+        }
+        defer { reader.cancel(); timer.cancel(); continuation.finish() }
+        var iterator = answers.makeAsyncIterator()
+        let cookies = await iterator.next()
+        try Task.checkCancellation()
+        guard isCurrent(identity) else { throw NativeStreamError.verification }
+        guard let cookies else { throw NativeStreamError.transient }
+        observe(cookies)
+        guard isCurrent(identity) else { throw NativeStreamError.verification }
+        return cookies
     }
 
     private struct Key: Hashable {
@@ -151,6 +179,9 @@ final class NativeStreamResolver {
                     guard let lookup, !Task.isCancelled else { return }
                     do {
                         let source = try await resolve(key)
+                        // The last cookie read can stall if WebKit is being
+                        // restarted. Keep it inside the shared lookup deadline.
+                        if let identity = key.identity { try await validate(identity) }
                         finish(key, lookup, .success(source))
                     } catch {
                         finish(key, lookup, .failure(error))
@@ -165,7 +196,7 @@ final class NativeStreamResolver {
             }
         }
         try Task.checkCancellation()
-        if signed, !(await validate(identity)) { throw NativeStreamError.verification }
+        if signed, !isCurrent(identity) { throw NativeStreamError.verification }
         return source
     }
 
@@ -217,10 +248,22 @@ final class NativeStreamResolver {
     }
 
     private func mediaURL(_ streams: Object) async throws -> URL {
+        let files = streams["adaptiveFormats"] as? [Object] ?? []
+        let audio = files.compactMap { file -> (URL, Bool, Int)? in
+            guard let mime = file["mimeType"] as? String, mime.hasPrefix("audio/mp4"), mime.contains("mp4a"),
+                  file["isDrc"] as? Bool != true, !(file["xtags"] as? String ?? "").lowercased().contains("drc"),
+                  let url = NativeAudioPlayer.mediaURL(file["url"] as? String) else { return nil }
+            let original = (file["audioTrack"] as? Object)?["audioIsDefault"] as? Bool ?? (file["audioTrack"] == nil)
+            return (url, original, file["bitrate"] as? Int ?? 0)
+        }
+        let chosen = audio.max(by: { a, b in a.1 == b.1 ? a.2 < b.2 : !a.1 })
+        // HLS remains preferred. Limit a stalled master request only when
+        // this same response already offers the original AAC track.
         var playlistFailed = false
         if let master = NativeAudioPlayer.mediaURL(streams["hlsManifestUrl"] as? String) {
             do {
-                let (data, http) = try await load(URLRequest(url: master, timeoutInterval: 5))
+                let request = URLRequest(url: master, timeoutInterval: chosen?.1 == true ? 2.5 : 5)
+                let (data, http) = try await load(request, step: .playlist)
                 if let base = NativeAudioPlayer.mediaURL(http.url?.absoluteString),
                    let text = String(data: data, encoding: .utf8), let url = Self.audioPlaylist(text, base: base) {
                     return url
@@ -232,15 +275,7 @@ final class NativeStreamResolver {
                 try Task.checkCancellation()
             }
         }
-        let files = streams["adaptiveFormats"] as? [Object] ?? []
-        let audio = files.compactMap { file -> (URL, Bool, Int)? in
-            guard let mime = file["mimeType"] as? String, mime.hasPrefix("audio/mp4"), mime.contains("mp4a"),
-                  file["isDrc"] as? Bool != true, !(file["xtags"] as? String ?? "").lowercased().contains("drc"),
-                  let url = NativeAudioPlayer.mediaURL(file["url"] as? String) else { return nil }
-            let original = (file["audioTrack"] as? Object)?["audioIsDefault"] as? Bool ?? (file["audioTrack"] == nil)
-            return (url, original, file["bitrate"] as? Int ?? 0)
-        }
-        guard let chosen = audio.max(by: { a, b in a.1 == b.1 ? a.2 < b.2 : !a.1 }) else {
+        guard let chosen else {
             throw playlistFailed ? NativeStreamError.transient : NativeStreamError.unsupportedFormat
         }
         return chosen.0
@@ -279,20 +314,39 @@ final class NativeStreamResolver {
         return nil
     }
 
-    // The same anonymous session bootstrap as youtubei.js. Keep only the
-    // service-supplied visitor context in memory, never a generated identity.
-    private func session() async throws -> (data: String, webVersion: String) {
+    /// Only the public session metadata. Never start a player, read an
+    /// account or request a song just because the app came to the foreground.
+    func warmSession() async {
+        guard !warmed else { return }
+        warmed = true
+        _ = try? await session()
+    }
+
+    // A tap, a second selection and a radio lookup can all arrive during
+    // startup. The bootstrap belongs to the resolver, not the first song.
+    private func session() async throws -> Visitor {
         if let visitor { return visitor }
+        if let bootstrap { return try await bootstrap.value }
+        let task = Task {
+            defer { bootstrap = nil }
+            let value = try await fetchVisitor()
+            visitor = value
+            return value
+        }
+        bootstrap = task
+        return try await task.value
+    }
+
+    private func fetchVisitor() async throws -> Visitor {
         var request = URLRequest(url: URL(string: "https://www.youtube.com/sw.js_data")!, timeoutInterval: 5)
         request.setValue("en-US", forHTTPHeaderField: "Accept-Language")
-        let (data, _) = try await load(request)
+        let (data, _) = try await load(request, step: .session)
         guard data.starts(with: ")]}'".utf8),
               let root = try? JSONSerialization.jsonObject(with: data.dropFirst(4)) as? [[Any]],
               let row = root.first, row.count > 2, let config = row[2] as? [Any],
               let info = (config.first as? [Any])?.first as? [Any], info.count > 16,
               let visitorData = info[13] as? String, !visitorData.isEmpty,
               let version = info[16] as? String, !version.isEmpty else { throw NativeStreamError.transient }
-        visitor = (visitorData, version)
         return (visitorData, version)
     }
 
@@ -315,6 +369,7 @@ final class NativeStreamResolver {
     /// watch requests may carry cookies. Never send them to a media host.
     func youtube(player: Bool, body: Object, identity: Identity?) async throws -> Object {
         let session = try await session()
+        try Task.checkCancellation()
         let origin = "https://www.youtube.com"
         let endpoint = player ? "player" : "next"
         let url = URL(string: "\(origin)/youtubei/v1/\(endpoint)?prettyPrint=false&alt=json")!
@@ -342,16 +397,15 @@ final class NativeStreamResolver {
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         if let identity {
             // Validate the exact cookie snapshot used to build this request.
-            let cookies = await readCookies()
-            observe(cookies)
+            let cookies = try await verifiedCookies(for: identity)
             try Task.checkCancellation()
             guard isCurrent(identity) else { throw NativeStreamError.verification }
             try Self.authorize(&request, channel: identity.channel,
                                cookies: cookies.filter { CookieJar.matches($0, url: url) })
         }
-        let (data, response) = try await load(request)
+        let (data, response) = try await load(request, step: player ? .player : .radio)
         if let identity {
-            guard await validate(identity) else { throw NativeStreamError.verification }
+            try await validate(identity)
             try Task.checkCancellation()
             await cookieJar.keep(from: response, for: url)
             try Task.checkCancellation()
@@ -380,18 +434,23 @@ final class NativeStreamResolver {
         request.setValue(page == "own" ? nil : page, forHTTPHeaderField: "X-Goog-PageId")
     }
 
-    private func load(_ original: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func load(_ original: URLRequest, step: PlaybackDiagnostics.Lookup) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         var request = original
         request.setValue(NetProxy.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         let response: (Data, HTTPURLResponse)
+        let start = ProcessInfo.processInfo.systemUptime
         do { response = try await fetch(request) }
         catch {
             try Task.checkCancellation()
+            PlaybackDiagnostics.shared.lookupFailure(step, since: start, code: (error as NSError).code)
             throw NativeStreamError.transient // NSURL errors can include the signed URL.
         }
         try Task.checkCancellation()
         let status = response.1.statusCode
+        if !(200..<300).contains(status) || response.0.count >= 8_000_000 || response.1.mimeType == "text/html" {
+            PlaybackDiagnostics.shared.lookupFailure(step, since: start, status: status)
+        }
         if [401, 403, 429].contains(status) { throw NativeStreamError.refused(status) }
         if [402, 410, 451].contains(status) { throw NativeStreamError.unavailable }
         if (300..<400).contains(status) { throw NativeStreamError.verification }
