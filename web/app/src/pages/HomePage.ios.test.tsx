@@ -9,7 +9,7 @@ import { extensionQueryKey } from '@/extension/useExtension';
 import { ytAuthQueryKey } from '@/extension/useYtAuth';
 import { clearDeviceHistory, recordPlays, rememberRelated, setDeviceHistoryEnabled } from '@/data/music/deviceHistory';
 import { fetchHome, setTrackDisliked, setTrackLiked } from '@/data/music/api';
-import { useSetDisliked, useSetLiked } from '@/data/music/queries';
+import { useSetRating } from '@/data/music/queries';
 import { searchYouTubeVideos } from '@/data/music/youtube';
 import { usePlayer } from '@/state/player';
 import type { Track } from '@/data/music/types';
@@ -74,11 +74,11 @@ it('uses only confirmed rating changes and can hide a new pick before its first 
   vi.mocked(setTrackLiked).mockRejectedValueOnce(new Error('denied')).mockResolvedValue(undefined);
   vi.mocked(setTrackDisliked).mockResolvedValue(undefined);
   function Rate() {
-    const like = useSetLiked();
-    const dislike = useSetDisliked();
+    const like = useSetRating(seed.videoId);
+    const dislike = useSetRating(pick.videoId);
     return <>
-      <button onClick={() => like.mutate({ videoId: seed.videoId, liked: true })}>Like</button>
-      <button onClick={() => dislike.mutate({ videoId: pick.videoId, disliked: true })}>Dislike</button>
+      <button onClick={() => like.mutate({ liked: true })}>Like</button>
+      <button onClick={() => dislike.mutate({ disliked: true })}>Dislike</button>
       {like.isError && <span>Rating failed</span>}
     </>;
   }
@@ -96,6 +96,83 @@ it('uses only confirmed rating changes and can hide a new pick before its first 
   await settle(() => !button('Song 2'));
   expect(section('For You')?.textContent).toContain('Song 3');
   expect(searchYouTubeVideos).toHaveBeenCalledOnce();
+});
+
+function RatingControls({ videoId }: { videoId: string }) {
+  const menu = useSetRating(videoId);
+  const star = useSetRating(videoId);
+  return <>
+    <button onClick={() => menu.mutate({ disliked: true })}>Dislike</button>
+    <button onClick={() => star.mutate({ liked: true })}>Like</button>
+    {star.isPaused && <span>Queued</span>}
+    {(star.isSuccess || star.isError) && <span>Finished</span>}
+  </>;
+}
+
+it.each([
+  [true, false, 'DISLIKE'],
+  [true, true, 'LIKE'],
+  [false, true, 'LIKE'],
+  [false, false, 'INDIFFERENT'],
+] as const)('serializes ratings across two controls when dislike succeeds=%s and like succeeds=%s',
+  async (firstOK, secondOK, expected) => {
+    const pick = song(2, 'First');
+    queryClient.setQueryData(ytAuthQueryKey, { ...guest, browserSignedIn: true, signedIn: true, active: { profileId: 'listener' } });
+    const key = ['music', 'like', pick.videoId];
+    queryClient.setQueryData(key, 'INDIFFERENT');
+    recordPlay(song(1, 'First'));
+    vi.mocked(searchYouTubeVideos).mockResolvedValue(page([pick, song(3, 'First')]));
+    let finish!: () => void;
+    vi.mocked(setTrackDisliked).mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { finish = resolve; });
+      if (!firstOK) throw new Error('dislike failed');
+    });
+    vi.mocked(setTrackLiked).mockImplementationOnce(async () => {
+      if (!secondOK) throw new Error('like failed');
+    });
+    await act(async () => root.render(
+      <QueryClientProvider client={queryClient}><MemoryRouter><HomePage /><RatingControls videoId={pick.videoId} /></MemoryRouter></QueryClientProvider>,
+    ));
+    await settle(() => button('Song 2'));
+    await act(async () => { button('Dislike')!.click(); button('Like')!.click(); });
+    await settle(() => host.textContent?.includes('Queued'));
+    expect(setTrackDisliked).toHaveBeenCalledOnce();
+    expect(setTrackLiked).not.toHaveBeenCalled();
+    await act(async () => finish());
+    await settle(() => host.textContent?.includes('Finished'));
+    expect(setTrackLiked).toHaveBeenCalledOnce();
+    expect(queryClient.getQueryData(key)).toBe(expected);
+    const saved = JSON.parse(localStorage.getItem('bitchord:ios:history:listener')!);
+    expect(saved.ratings?.[pick.videoId] ?? 'INDIFFERENT').toBe(expected);
+    await settle(() => !!button('Song 2') === (expected !== 'DISLIKE'));
+  });
+
+it('drops queued ratings and late replies when the active profile changes', async () => {
+  const pick = song(2, 'First');
+  const key = ['music', 'like', pick.videoId];
+  const select = (profileId: string) => {
+    queryClient.setQueryData(ytAuthQueryKey, { ...guest, browserSignedIn: true, signedIn: true, active: { profileId } });
+    recordPlay(song(1, 'First'));
+  };
+  select('listener');
+  let finish!: () => void;
+  vi.mocked(setTrackDisliked).mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  await act(async () => root.render(
+    <QueryClientProvider client={queryClient}><RatingControls videoId={pick.videoId} /></QueryClientProvider>,
+  ));
+  await act(async () => { button('Dislike')!.click(); button('Like')!.click(); });
+  await settle(() => !!finish && queryClient.isMutating() === 2);
+  await act(async () => {
+    select('other');
+    queryClient.setQueryData(key, 'INDIFFERENT');
+    finish();
+  });
+  await settle(() => queryClient.isMutating() === 0);
+  expect(setTrackLiked).not.toHaveBeenCalled();
+  expect(queryClient.getQueryData(key)).toBe('INDIFFERENT');
+  for (const id of ['listener', 'other']) {
+    expect(JSON.parse(localStorage.getItem('bitchord:ios:history:' + id)!).ratings).toBeUndefined();
+  }
 });
 
 it('does not compete with an active song load for its first artist search', async () => {

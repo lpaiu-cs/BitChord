@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react';
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { config } from '@/config';
 import { extensionQueryKey, useExtension } from '@/extension/useExtension';
-import { confirmedYtIdentity, useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
+import { confirmedYtIdentity, identityOf, useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { rememberRating } from './deviceHistory';
 import { queryClient } from '@/lib/queryClient';
 import {
@@ -252,44 +252,39 @@ export function useLikeStatus(videoId: string | null) {
   });
 }
 
-/** Like or unlike, shown at once and put back if YouTube refuses. */
-export function useSetLiked() {
+/** All controls for one account and song share a serial mutation scope.
+ * onMutate runs even for queued changes, so take the optimistic snapshot
+ * inside mutationFn, once the preceding success or rollback is settled. */
+export function useSetRating(videoId: string | null) {
+  const identity = identityOf(ytAuthSnapshot());
+  const mutationKey = ['music', 'set-rating', identity, videoId];
+  const current = () => identityOf(ytAuthSnapshot()) === identity;
   return useMutation({
-    mutationFn: ({ videoId, liked }: { videoId: string; liked: boolean }) => setTrackLiked(videoId, liked),
-    onMutate: ({ videoId, liked }) => {
-      const previous = queryClient.getQueryData<LikeStatus>(likeKey(videoId));
-      queryClient.setQueryData<LikeStatus>(likeKey(videoId), liked ? 'LIKE' : 'INDIFFERENT');
-      return { previous, owner: config.ios ? confirmedYtIdentity() : null };
+    mutationKey,
+    scope: { id: JSON.stringify(mutationKey) },
+    mutationFn: async (change: { liked: boolean } | { disliked: boolean }) => {
+      if (!videoId || !current()) throw new Error('The active account changed.');
+      const key = likeKey(videoId);
+      await queryClient.cancelQueries({ queryKey: key, exact: true });
+      if (!current()) throw new Error('The active account changed.');
+      const owner = config.ios ? confirmedYtIdentity() : null;
+      const previous = queryClient.getQueryData<LikeStatus>(key);
+      const rating: LikeStatus = 'liked' in change
+        ? (change.liked ? 'LIKE' : 'INDIFFERENT') : (change.disliked ? 'DISLIKE' : 'INDIFFERENT');
+      queryClient.setQueryData(key, rating);
+      try {
+        if ('liked' in change) await setTrackLiked(videoId, change.liked);
+        else await setTrackDisliked(videoId, change.disliked);
+      } catch (error) {
+        if (current()) queryClient.setQueryData(key, previous ?? 'INDIFFERENT');
+        throw error;
+      }
+      if (!current()) return;
+      queryClient.setQueryData(key, rating);
+      if (owner) rememberRating(owner, videoId, rating);
     },
-    onSuccess: (_, { videoId, liked }, context) => {
-      const rating = liked ? 'LIKE' : 'INDIFFERENT';
-      if (context?.owner && queryClient.getQueryData(likeKey(videoId)) === rating) rememberRating(context.owner, videoId, rating);
-    },
-    onError: (_error, { videoId }, context) => queryClient.setQueryData(likeKey(videoId), context?.previous),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'songs'] });
-      void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', LIKED_MUSIC_PLAYLIST] });
-      void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${LIKED_MUSIC_PLAYLIST}`] });
-    },
-  });
-}
-
-/** Dislike or take it back, shown at once and put back if YouTube refuses. */
-export function useSetDisliked() {
-  return useMutation({
-    mutationFn: ({ videoId, disliked }: { videoId: string; disliked: boolean }) => setTrackDisliked(videoId, disliked),
-    onMutate: ({ videoId, disliked }) => {
-      const previous = queryClient.getQueryData<LikeStatus>(likeKey(videoId));
-      queryClient.setQueryData<LikeStatus>(likeKey(videoId), disliked ? 'DISLIKE' : 'INDIFFERENT');
-      return { previous, owner: config.ios ? confirmedYtIdentity() : null };
-    },
-    onSuccess: (_, { videoId, disliked }, context) => {
-      const rating = disliked ? 'DISLIKE' : 'INDIFFERENT';
-      if (context?.owner && queryClient.getQueryData(likeKey(videoId)) === rating) rememberRating(context.owner, videoId, rating);
-    },
-    onError: (_error, { videoId }, context) => queryClient.setQueryData(likeKey(videoId), context?.previous),
-    onSettled: () => {
-      // A disliked song leaves Liked Music if it was there.
+      if (!current()) return;
       void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'songs'] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', LIKED_MUSIC_PLAYLIST] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${LIKED_MUSIC_PLAYLIST}`] });
