@@ -72,7 +72,7 @@ export async function getDiscoveryClient(as: 'public' | 'current' | 'signed'): P
   if (existing) return existing;
   const creating = import('youtubei.js/web').then(async ({ Innertube }) => {
     const yt = await Innertube.create({
-      fetch: checkBrowseAccess(signed ? signedFetch : discoveryFetch),
+      fetch: checkBrowseAccess(signed ? signedFetch : discoveryFetch, signed),
       generate_session_locally: true,
       retrieve_innertube_config: false,
       retrieve_player: false,
@@ -90,7 +90,7 @@ export async function getDiscoveryClient(as: 'public' | 'current' | 'signed'): P
 // youtubei.js can discard a top-level error before getUpNext, search or
 // getPlaylist sees it. Check the decoded JSON of this response only, without
 // cloning large playlists, parsing them twice or issuing another request.
-function checkBrowseAccess(request: typeof fetch): typeof fetch {
+function checkBrowseAccess(request: typeof fetch, signed = false): typeof fetch {
   if (!config.ios) return request;
   return async (input, init) => {
     const response = await request(input, init);
@@ -99,6 +99,9 @@ function checkBrowseAccess(request: typeof fetch): typeof fetch {
     const read = response.json.bind(response);
     response.json = async () => {
       const data = await read();
+      if (signed && data?.responseContext?.mainAppWebResponseContext?.loggedOut === true) {
+        throw new YouTubeAccessError('Check your YouTube sign-in.');
+      }
       if (isYouTubeAccessDenied(data)) throw new YouTubeAccessError('YouTube declined this request. Try again later.');
       return data;
     };

@@ -71,6 +71,15 @@ export async function fetchHome(): Promise<Paged<Shelf[]>> {
   return homePage(await yt.music.getHomeFeed());
 }
 
+/** The iOS account feed only needs browse metadata. No player bootstrap or
+ * public search, and never substitute an anonymous session for this one. */
+export async function fetchAccountHome(): Promise<Paged<Shelf[]>> {
+  const yt = await getDiscoveryClient('signed');
+  const page = homePage(await yt.music.getHomeFeed());
+  if (!page.data.length) throw new Error('No YouTube Music recommendations are available.');
+  return page;
+}
+
 /** The New page: YouTube Music's Explore, minus its podcast and mood carousels (mappers drop those). */
 export async function fetchExplore(): Promise<Shelf[]> {
   if (config.ios) return youtubeShelves([['New K-Pop', 'k-pop new releases playlist'], ['New Music', 'new music friday playlist']]);

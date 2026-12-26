@@ -8,17 +8,19 @@ import { queryClient } from '@/lib/queryClient';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { ytAuthQueryKey } from '@/extension/useYtAuth';
 import { clearDeviceHistory, recordPlays, rememberRelated, setDeviceHistoryEnabled } from '@/data/music/deviceHistory';
-import { fetchHome, setTrackDisliked, setTrackLiked } from '@/data/music/api';
+import { fetchAccountHome, fetchHome, setTrackDisliked, setTrackLiked, type Paged } from '@/data/music/api';
 import { useSetRating } from '@/data/music/queries';
 import { searchYouTubeVideos } from '@/data/music/youtube';
 import { usePlayer } from '@/state/player';
-import type { Track } from '@/data/music/types';
+import type { Shelf, Track } from '@/data/music/types';
 import HomePage from './HomePage';
 
 vi.mock('@/config', () => ({ config: { ios: true, standalone: true } }));
 vi.mock('@/components/PageHeader', () => ({ PageHeader: () => <h1>Home</h1> }));
 vi.mock('@/components/music/TrackMenu', () => ({ TrackMenu: () => null }));
-vi.mock('@/data/music/api', () => ({ fetchHome: vi.fn(), setTrackLiked: vi.fn(), setTrackDisliked: vi.fn() }));
+vi.mock('@/data/music/api', () => ({
+  fetchHome: vi.fn(), fetchAccountHome: vi.fn(), setTrackLiked: vi.fn(), setTrackDisliked: vi.fn(),
+}));
 vi.mock('@/data/music/youtube', () => ({ searchYouTubeVideos: vi.fn() }));
 
 const recordPlay = (track: Track, starts = 1) => recordPlays(Array<Track>(starts).fill(track));
@@ -51,6 +53,7 @@ beforeEach(() => {
     info: { capabilities: ['yt', 'yt.auth'] }, bridge: { subscribe: () => () => {} },
   });
   queryClient.setQueryData(ytAuthQueryKey, guest);
+  vi.mocked(fetchAccountHome).mockRejectedValue(new Error('No Music feed'));
   vi.mocked(fetchHome).mockResolvedValue({
     data: [{ title: 'Public playlists', layout: 'square', strapline: null, seeAll: null, items: [] }], next: null,
   });
@@ -63,6 +66,154 @@ afterEach(() => {
   queryClient.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+const login = (profileId: string | null) => queryClient.setQueryData(ytAuthQueryKey, {
+  ...guest, signedIn: true, browserSignedIn: true, active: { profileId, id: '0:own' },
+});
+function feed(...titles: string[]): Paged<Shelf[]> {
+  return {
+    data: titles.map((title) => ({
+      title, layout: 'tracks', strapline: null, seeAll: null,
+      items: [7, 4].map((id) => ({
+        kind: 'song', id: String(id).padStart(11, '0'), title: 'Pick ' + id, artists: [], album: null,
+        subtitle: '', thumbnail: null, wide: false, durationSec: null, explicit: false,
+      })),
+    })),
+    next: null,
+  };
+}
+
+it('waits for Music and keeps its shelf and song order without mixing in device picks or public searches', async () => {
+  login('listener');
+  recordPlay(song(1, 'Local'), 4);
+  let finish!: (value: Paged<Shelf[]>) => void;
+  vi.mocked(fetchAccountHome).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  await render();
+  await settle(() => finish);
+  expect(section('Listen Again')).toBeNull();
+  expect(searchYouTubeVideos).not.toHaveBeenCalled();
+  finish(feed('Quick picks', 'Recently Played', 'Mixed for you'));
+  await settle(() => section('Mixed for you'));
+  expect([...host.querySelectorAll('section')].map((el) => el.getAttribute('aria-label')))
+    .toEqual(['Quick picks', 'Recently Played', 'Mixed for you']);
+  expect([...section('Recently Played')!.querySelectorAll('li')].map((el) => el.textContent)).toEqual(['Pick 7', 'Pick 4']);
+  expect(host.textContent).not.toContain('Local');
+  expect(searchYouTubeVideos).not.toHaveBeenCalled();
+  expect(fetchHome).not.toHaveBeenCalled();
+  expect(fetchAccountHome).toHaveBeenCalledOnce();
+});
+
+it('can use Music without a device history or persistent channel identifier', async () => {
+  login(null);
+  vi.mocked(fetchAccountHome).mockResolvedValue(feed('My mixes'));
+  await render();
+  await settle(() => section('My mixes'));
+  expect(localStorage.length).toBe(0);
+  expect(fetchHome).not.toHaveBeenCalled();
+  expect(searchYouTubeVideos).not.toHaveBeenCalled();
+});
+
+it('postpones Music until the song loads, then uses it even with device history paused', async () => {
+  login('listener');
+  recordPlay(song(1, 'Local'), 4);
+  setDeviceHistoryEnabled(false);
+  vi.mocked(fetchAccountHome).mockResolvedValue(feed('For this account'));
+  usePlayer.setState({ status: 'loading' });
+  await render();
+  expect(fetchAccountHome).not.toHaveBeenCalled();
+  act(() => usePlayer.setState({ status: 'playing' }));
+  await settle(() => section('For this account'));
+  expect(fetchAccountHome).toHaveBeenCalledOnce();
+  expect(fetchHome).not.toHaveBeenCalled();
+  expect(searchYouTubeVideos).not.toHaveBeenCalled();
+});
+
+it('bounds the first page and ignores a late response after falling back', async () => {
+  login('listener');
+  recordPlay(song(1, 'Device artist'), 4);
+  vi.mocked(searchYouTubeVideos).mockResolvedValue(page([]));
+  let finish!: (value: Paged<Shelf[]>) => void;
+  vi.mocked(fetchAccountHome).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  vi.useFakeTimers();
+  try {
+    await render();
+    expect(fetchAccountHome).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_999); });
+    expect(searchYouTubeVideos).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    expect(section('Listen Again')).not.toBeNull();
+    await act(async () => {
+      finish(feed('Late recommendations'));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(section('Late recommendations')).toBeNull();
+    expect(section('Listen Again')).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps the first page and retries only a failed continuation, without starting device picks', async () => {
+  login('listener');
+  recordPlay(song(1, 'Device artist'), 4);
+  let onVisible!: () => void;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(visible: (entries: { isIntersecting: boolean }[]) => void) {
+      onVisible = () => visible([{ isIntersecting: true }]);
+    }
+    observe() {}
+    disconnect() {}
+  });
+  const next = vi.fn().mockRejectedValueOnce(new Error('HTTP 429')).mockResolvedValueOnce(feed('More mixes'));
+  vi.mocked(fetchAccountHome).mockResolvedValue({ ...feed('My picks'), next });
+  await render();
+  await settle(() => section('My picks'));
+  act(() => onVisible());
+  await settle(() => button('Try Again'));
+  expect(section('My picks')).not.toBeNull();
+  expect(next).toHaveBeenCalledOnce();
+  await act(async () => button('Try Again')!.click());
+  await settle(() => section('More mixes'));
+  expect(next).toHaveBeenCalledTimes(2);
+  expect(section('My picks')).not.toBeNull();
+  expect(fetchAccountHome).toHaveBeenCalledOnce();
+  expect(searchYouTubeVideos).not.toHaveBeenCalled();
+});
+
+it('does not expose late replies after switching channel or signing out', async () => {
+  login('first');
+  let finish!: (value: Paged<Shelf[]>) => void;
+  vi.mocked(fetchAccountHome).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+    .mockResolvedValueOnce(feed('Second feed'));
+  await render();
+  await settle(() => finish);
+  act(() => { login('second'); });
+  await settle(() => section('Second feed'));
+  await act(async () => finish(feed('First feed')));
+  expect(section('First feed')).toBeNull();
+  expect(section('Second feed')).not.toBeNull();
+  act(() => { queryClient.setQueryData(ytAuthQueryKey, guest); });
+  await settle(() => section('Public playlists'));
+  expect(section('Second feed')).toBeNull();
+  expect(fetchAccountHome).toHaveBeenCalledTimes(2);
+});
+
+it('uses only local results on an access refusal and returns to Music on an explicit retry', async () => {
+  login('listener');
+  recordPlay(song(1, 'Device artist'), 4);
+  vi.mocked(fetchAccountHome).mockRejectedValueOnce(new Error('HTTP 403')).mockResolvedValueOnce(feed('Your mixes'));
+  await render();
+  await settle(() => section('Listen Again'));
+  act(() => usePlayer.setState({ status: 'buffering' }));
+  act(() => usePlayer.setState({ status: 'playing' }));
+  expect(fetchAccountHome).toHaveBeenCalledOnce();
+  expect(searchYouTubeVideos).not.toHaveBeenCalled();
+  expect(fetchHome).not.toHaveBeenCalled();
+  await act(async () => button('Retry YouTube Music')!.click());
+  await settle(() => section('Your mixes'));
+  expect(section('Listen Again')).toBeNull();
+  expect(fetchAccountHome).toHaveBeenCalledTimes(2);
 });
 
 it('uses only confirmed rating changes and can hide a new pick before its first play', async () => {

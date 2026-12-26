@@ -14,6 +14,7 @@ import { extensionQueryKey, useExtension } from './useExtension';
  */
 
 export const ytAuthQueryKey = ['yt', 'auth'] as const;
+export const accountHomeKey = ['ios-account-home'] as const;
 
 const SIGNED_OUT: YtAuthState = { browserSignedIn: false, connected: true, signedIn: false, accounts: [], active: null, problem: null };
 
@@ -79,6 +80,8 @@ function adopt(state: YtAuthState): void {
   queryClient.setQueryData(ytAuthQueryKey, state);
   const identity = identityOf(state);
   if (lastIdentity !== null && identity !== lastIdentity) {
+    // Drop the signed feed and its continuation without refetching the old channel.
+    if (config.ios) queryClient.removeQueries({ queryKey: accountHomeKey });
     // Loaded on demand: the resolver pulls in BotGuard, which the shell shouldn't.
     void import('@/playback/youtube/resolver').then((m) => m.onSessionChanged());
   }

@@ -3,8 +3,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PageHeader } from '@/components/PageHeader';
 import { Shelves, TrackShelf } from '@/components/music/ShelfView';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
-import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
+import { useAccountHome, useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import { config } from '@/config';
+import { useYtAuth } from '@/extension/useYtAuth';
+import { isYouTubeAccessDenied } from '@/playback/youtube/access';
 import { useDeviceHistory } from '@/data/music/deviceHistory';
 import { discoveryArtists, discoverTracks, listeningProfile } from '@/data/music/recommendations';
 import { searchYouTubeVideos } from '@/data/music/youtube';
@@ -32,10 +34,35 @@ function useRecentlyPlayed(): Track[] {
 
 /** YouTube Music's home feed, as Apple's Home: shelf after shelf, more as you scroll. */
 export default function HomePage() {
-  return config.ios ? <DeviceHome /> : <MusicHome />;
+  return config.ios ? <IOSHome /> : <MusicHome />;
 }
 
-function DeviceHome() {
+function IOSHome() {
+  const auth = useYtAuth();
+  if (auth.state === 'ready' && auth.signedSession !== null) {
+    const channel = auth.confirmedIdentity ?? 'session:' + auth.signedSession;
+    return <AccountHome key={channel} channel={channel} />;
+  }
+  return <DeviceHome />;
+}
+
+function AccountHome({ channel }: { channel: string }) {
+  const busy = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
+  const home = useAccountHome(channel, busy);
+  if (home.data) {
+    return (
+      <>
+        <PageHeader title="Home" />
+        <p className="mx-(--body-gutter) mt-2 type-callout text-secondary">YouTube Music</p>
+        <FeedShelves home={home} busy={busy} />
+      </>
+    );
+  }
+  if (!home.isError) return <HomeSkeleton />;
+  return <DeviceHome localOnly={isYouTubeAccessDenied(home.error)} retry={() => void home.refetch()} />;
+}
+
+function DeviceHome({ localOnly = false, retry }: { localOnly?: boolean; retry?: () => void }) {
   const { tracks, enabled, checking, listening, related, ratings } = useDeviceHistory();
   const profile = useMemo(() => listeningProfile(enabled ? tracks : [], listening, Date.now(), ratings),
     [enabled, tracks, listening, ratings]);
@@ -53,17 +80,24 @@ function DeviceHome() {
   if (checking && !waited) return <HomeSkeleton />;
   const personal = enabled && (profile.favorites.length > 0 || profile.replay.length > 0 || !!related?.length);
   return (
-    <HomeFeed recent={tracks.slice(0, RECENT_LIMIT)} personal={personal}>
-      {personal && <DevicePicks profile={profile} related={related} />}
+    <HomeFeed recent={tracks.slice(0, RECENT_LIMIT)} personal={personal} localOnly={localOnly}>
+      {retry && (
+        <div className="mx-(--body-gutter) mt-3 flex items-center justify-between gap-3 type-callout text-secondary">
+          <span>{personal ? 'On-device picks' : 'Music unavailable'}</span>
+          <button className="min-h-11 type-callout-emphasized text-key" onClick={retry}>Retry YouTube Music</button>
+        </div>
+      )}
+      {personal && <DevicePicks profile={profile} related={related} localOnly={localOnly} />}
     </HomeFeed>
   );
 }
 
-function DevicePicks({ profile, related }: {
+function DevicePicks({ profile, related, localOnly }: {
+  localOnly: boolean;
   profile: ReturnType<typeof listeningProfile>;
   related: ReturnType<typeof useDeviceHistory>['related'];
 }) {
-  const artists = discoveryArtists(profile);
+  const artists = localOnly ? [] : discoveryArtists(profile);
   const busy = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
   // Public artist names only. No signed search, track IDs, counters or
   // account history. A slow or failed artist never holds back another one.
@@ -112,28 +146,13 @@ function MusicHome() {
   return <HomeFeed recent={useRecentlyPlayed()} />;
 }
 
-function HomeFeed({ recent, personal = false, children }: { recent: Track[]; personal?: boolean; children?: ReactNode }) {
+function HomeFeed({ recent, personal = false, localOnly = false, children }: {
+  recent: Track[]; personal?: boolean; localOnly?: boolean; children?: ReactNode;
+}) {
   const { missing } = useYouTubeReady();
   const [expanded, setExpanded] = useState(false);
-  const browse = !personal || expanded;
+  const browse = (!personal || expanded) && !localOnly;
   const home = useHome(browse);
-  const sentinel = useRef<HTMLDivElement>(null);
-
-  // Loads the next shelves before the bottom comes into view; after a failed
-  // page it waits for Try Again rather than retrying on every scroll.
-  useEffect(() => {
-    const el = sentinel.current;
-    if (!el || !home.hasNextPage || home.isFetchNextPageError) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry?.isIntersecting && !home.isFetchingNextPage) void home.fetchNextPage();
-      },
-      { root: document.getElementById('scrollable-page'), rootMargin: '600px' },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [home.hasNextPage, home.isFetchingNextPage, home.isFetchNextPageError, home.fetchNextPage]);
-
   if (missing && !config.ios) {
     return (
       <>
@@ -142,24 +161,51 @@ function HomeFeed({ recent, personal = false, children }: { recent: Track[]; per
       </>
     );
   }
-  if (!home.data && !home.isError && !recent.length) return <HomeSkeleton />;
+  if (browse && !home.data && !home.isError && !recent.length && !children) return <HomeSkeleton />;
 
-  // YouTube's feed can carry its own, older Recently Played; the history wins, as on the phone.
-  const shelves = (home.data?.pages ?? [])
-    .flatMap((page) => page.data)
-    .filter((shelf) => !(recent.length > 0 && shelf.title.trim().toLowerCase() === RECENT_TITLE.toLowerCase()));
   return (
     <>
       <PageHeader title="Home" />
       {children}
       {recent.length > 0 && <TrackShelf title={RECENT_TITLE} to="/library/recent" tracks={recent} source={RECENT_SOURCE} />}
-      {!browse ? (
+      {localOnly ? null : !browse ? (
         <button className="mx-(--body-gutter) mt-6 min-h-11 type-body-emphasized text-key" onClick={() => setExpanded(true)}>
           Browse playlists
         </button>
       ) : home.isError && !home.data ? (
         <LoadError error={home.error} onRetry={() => void home.refetch()} />
-      ) : home.data ? <Shelves shelves={shelves} /> : <ShelfSkeleton kind="square" />}
+      ) : home.data ? <FeedShelves home={home} hideRecent={recent.length > 0} /> : <ShelfSkeleton kind="square" />}
+    </>
+  );
+}
+
+// Account Home displays the returned shelves in order, including YouTube's
+// own recent shelf. Only the desktop layout prepends a separate history row.
+function FeedShelves({ home, hideRecent = false, busy = false }: {
+  home: ReturnType<typeof useHome>; hideRecent?: boolean; busy?: boolean;
+}) {
+  const sentinel = useRef<HTMLDivElement>(null);
+
+  // Loads the next shelves before the bottom comes into view; after a failed
+  // page it waits for Try Again rather than retrying on every scroll.
+  useEffect(() => {
+    const el = sentinel.current;
+    if (busy || !el || !home.hasNextPage || home.isFetching || home.isError) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) void home.fetchNextPage({ cancelRefetch: false });
+      },
+      { root: document.getElementById('scrollable-page'), rootMargin: '600px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [busy, home.hasNextPage, home.isFetching, home.isError, home.fetchNextPage]);
+
+  const shelves = (home.data?.pages ?? []).flatMap((page) => page.data)
+    .filter((shelf) => !hideRecent || shelf.title.trim().toLowerCase() !== RECENT_TITLE.toLowerCase());
+  return (
+    <>
+      <Shelves shelves={shelves} />
       <div ref={sentinel} />
       {home.isFetchingNextPage && <ShelfSkeleton kind="square" />}
       {home.isFetchNextPageError && <LoadMoreError onRetry={() => void home.fetchNextPage()} />}

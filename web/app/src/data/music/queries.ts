@@ -10,11 +10,12 @@ import { useEffect, useState } from 'react';
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { config } from '@/config';
 import { extensionQueryKey, useExtension } from '@/extension/useExtension';
-import { confirmedYtIdentity, identityOf, useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
+import { accountHomeKey, confirmedYtIdentity, identityOf, useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { rememberRating } from './deviceHistory';
 import { queryClient } from '@/lib/queryClient';
 import {
   addToPlaylist,
+  fetchAccountHome,
   fetchAlbum,
   fetchArtist,
   fetchBrowse,
@@ -160,6 +161,46 @@ export function useHome(enabled = true) {
   const { ready } = useYouTubeReady();
   return useInfiniteQuery({ ...homeQuery(), enabled: (config.ios || ready) && enabled });
 }
+
+// A stalled browse must not keep local listening history behind a spinner.
+// Each continuation has its own deadline. A late response cannot replace the
+// fallback or a newer attempt.
+async function accountPage(next: HomePageParam, signal: AbortSignal): Promise<Paged<Shelf[]>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancel: (() => void) | undefined;
+  try {
+    signal.throwIfAborted();
+    return await Promise.race([
+      next ? next() : fetchAccountHome(),
+      new Promise<never>((_, reject) => {
+        cancel = () => reject(signal.reason);
+        signal.addEventListener('abort', cancel, { once: true });
+        timer = setTimeout(() => reject(new Error('YouTube Music timed out.')), 6_000);
+      }),
+    ]);
+  } finally {
+    if (cancel) signal.removeEventListener('abort', cancel);
+    clearTimeout(timer);
+  }
+}
+
+export function useAccountHome(channel: string, busy: boolean) {
+  return useInfiniteQuery({
+    // Keep the public playlist query used by Search and signed-out Home separate.
+    queryKey: [...accountHomeKey, channel],
+    initialPageParam: null as HomePageParam,
+    queryFn: ({ pageParam, signal }) => accountPage(pageParam, signal),
+    getNextPageParam: (last) => last.data.length ? last.next ?? undefined : undefined,
+    staleTime: STALE,
+    gcTime: channel.startsWith('session:') ? 0 : STALE,
+    networkMode: 'always',
+    enabled: (query) => !busy && !query.state.error,
+    retry: false,
+    retryOnMount: false,
+    refetchOnReconnect: false,
+  });
+}
+
 export function usePlaylist(id: string) {
   const { ready } = useYouTubeReady();
   return useInfiniteQuery({ ...playlistQuery(id), enabled: ready });
