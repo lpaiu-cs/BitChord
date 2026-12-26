@@ -60,7 +60,7 @@ function diverse(rows: Ranked[], exclude: Track[], perArtist: number): Track[] {
 
 /** Last-play order is the only signal old builds retained. Count actual
  * starts and longer listens separately, with diminishing returns for loops. */
-export function listeningProfile(tracks: Track[], listening: Record<string, Listening> = {}, now = Date.now(), ratings: Ratings = {}) {
+export function listeningProfile(tracks: Track[], listening: Record<string, Listening> = {}, now = Date.now(), ratings: Ratings = {}, watchMatches: string[] = []) {
   const artists = new Map<string, Artist>();
   const scores = new Map<string, number>();
   const familiar: Ranked[] = [];
@@ -93,7 +93,13 @@ export function listeningProfile(tracks: Track[], listening: Record<string, List
 
   const favorites = [...artists.values()].sort((a, b) => b.score - a.score);
   const affinity = (track: Track) => Math.max(0, ...track.artists.map((a) => artists.get(artistKey(a.name))?.score ?? 0));
-  for (const row of familiar) row.score *= 1 + 0.25 * Math.log2(1 + affinity(row.track));
+  // A matching watch entry is weak evidence of familiarity. Only rerank
+  // local replay picks. Never invent a play count or seed a remote search.
+  const watched = new Set(watchMatches);
+  for (const row of familiar) {
+    row.score *= 1 + 0.25 * Math.log2(1 + affinity(row.track));
+    if (watched.has(row.track.videoId)) row.score *= 1.25;
+  }
   return { tracks, favorites, scores, affinity, ratings, replay: diverse(familiar, [], 4) };
 }
 

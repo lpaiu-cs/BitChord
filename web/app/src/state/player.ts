@@ -1525,13 +1525,29 @@ function planNext(auto: boolean): NextPlan | null {
 // Internal source upgrades also bump loadToken. A change of queue entry
 // or a listener seek (including Previous to restart) supersedes a pending skip.
 let selectionVersion = 0;
+
+// One local identity for the lifetime of a listen. Native 'playing' can
+// precede the loaded metadata and usable playhead by several store updates.
+// Pauses, seeks and source upgrades retain it. Even on repeat-one, the
+// next start after the track ended gets a new identity.
+let playSequence = 0;
+let playEnded = false;
+export function currentPlayId(): string {
+  return String(playSequence);
+}
+
 usePlayer.subscribe((s, prev) => {
   if (s.status !== prev.status && (s.status === 'paused' || s.status === 'error')) {
     const deck = decks?.[active];
     if (deck) deck.musicNext = undefined;
   }
   if (s.status === 'paused' && prev.status !== 'paused') pauseGeneration++;
-  if (s.queue[s.index]?.entryId !== prev.queue[prev.index]?.entryId) selectionVersion++;
+  const changed = s.queue[s.index]?.entryId !== prev.queue[prev.index]?.entryId;
+  if (changed) selectionVersion++;
+  if (changed || (playEnded && s.status === 'playing' && prev.status !== 'playing')) {
+    playSequence++;
+    playEnded = false;
+  }
 });
 
 async function advance(auto: boolean, autoplay = true, priorRoute = currentRoute()): Promise<void> {
@@ -2200,6 +2216,7 @@ function followVideo() {
 }
 
 const endedListeners = new Set<() => void>();
+endedListeners.add(() => { playEnded = true; });
 /** Called when the track in front plays to its end, before the queue moves on; a repeat-one loop included. */
 export function onTrackEnded(listener: () => void): () => void {
   endedListeners.add(listener);

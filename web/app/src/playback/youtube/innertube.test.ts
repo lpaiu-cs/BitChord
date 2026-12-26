@@ -20,7 +20,8 @@ it('requests Music Home through the signed bridge without player startup, public
   const { fetchAccountHome } = await import('@/data/music/api');
   const data = JSON.parse(readFileSync('../fixtures/innertube/browse-home.json', 'utf8'));
   call.mockResolvedValueOnce(reply(data));
-  const page = await fetchAccountHome();
+  const page = await fetchAccountHome('viewer');
+  expect(page.source).toBe('youtubeMusic');
   expect(page.data).toHaveLength(2);
   expect(page.data.every((s) => s.items.length)).toBe(true);
   expect(page.next).toBeTypeOf('function');
@@ -28,20 +29,22 @@ it('requests Music Home through the signed bridge without player startup, public
   expect(call).toHaveBeenCalledOnce();
   const [event, params] = call.mock.calls[0]!;
   expect(event).toBe('yt.fetch');
-  expect(params).toMatchObject({ auth: true, method: 'POST' });
+  expect(params).toMatchObject({ auth: true, expectedProfileId: 'viewer', method: 'POST' });
   expect(JSON.parse(params.body)).toMatchObject({ browseId: 'FEmusic_home', context: { client: { clientName: 'WEB_REMIX' } } });
 });
 
 it('rejects a signed-out response and a Premium message returned instead of recommendations, even on HTTP 200', async () => {
   const { fetchAccountHome } = await import('@/data/music/api');
   call.mockResolvedValueOnce(reply({ responseContext: { mainAppWebResponseContext: { loggedOut: true } } }));
-  await expect(fetchAccountHome()).rejects.toThrow('sign-in');
+  await expect(fetchAccountHome('viewer')).rejects.toThrow('sign-in');
+  expect(call).toHaveBeenCalledOnce();
   const message = { messageRenderer: { text: { runs: [{ text: 'Premium' }] } } };
   const contents = [{ itemSectionRenderer: { contents: [message] } }];
   const tabRenderer = { selected: true, content: { sectionListRenderer: { contents } } };
   call.mockResolvedValueOnce(reply({ contents: { singleColumnBrowseResultsRenderer: { tabs: [{ tabRenderer }] } } }));
-  await expect(fetchAccountHome()).rejects.toThrow();
-  expect(call).toHaveBeenCalledTimes(2);
+  call.mockResolvedValueOnce(reply({ contents: { richGridRenderer: { contents: [] } } }));
+  await expect(fetchAccountHome('viewer')).rejects.toThrow('Premium offer');
+  expect(call).toHaveBeenCalledTimes(3);
 });
 
 it('gets Korean completions anonymously without loading the player, session config or IndexedDB', async () => {
@@ -106,4 +109,15 @@ it.each([
   } finally {
     music.mockRestore();
   }
+});
+
+it('keeps an owner-bound history client separate and binds its older pages after another viewer opens', async () => {
+  const first = await getDiscoveryClient('signed', 'first-owner');
+  const second = await getDiscoveryClient('signed', 'second-owner');
+  call.mockResolvedValue(reply({}));
+  await first.actions.execute('/browse', { browseId: 'FEhistory' });
+  await second.actions.execute('/browse', { browseId: 'FEhistory' });
+  await first.actions.execute('/browse', { continuation: 'older' });
+  expect(call.mock.calls.map(([, params]) => params.expectedProfileId)).toEqual(['first-owner', 'second-owner', 'first-owner']);
+  expect(call.mock.calls.every(([, params]) => !params.body.includes('-owner'))).toBe(true);
 });

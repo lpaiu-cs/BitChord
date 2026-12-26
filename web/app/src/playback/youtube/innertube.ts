@@ -1,8 +1,8 @@
 import type { Innertube, Types } from 'youtubei.js/web';
-import { isYouTubeAccessDenied, YouTubeAccessError } from './access';
+import { isYouTubeAccessDenied, MusicMembershipNotice, YouTubeAccessError } from './access';
 import { config } from '@/config';
 import { getBridge } from '@/extension/bridge';
-import { ensureYtAuth, identityOf, noteMusicIdentity } from '@/extension/useYtAuth';
+import { confirmedYtIdentity, ensureYtAuth, identityOf, noteMusicIdentity } from '@/extension/useYtAuth';
 import { trackLog } from '../trackLog';
 
 /**
@@ -29,9 +29,20 @@ export function getInnertube(): Promise<Innertube> {
  * is told it is signed in rather than given one.
  */
 let signedInstance: Promise<Innertube> | null = null;
+let signedOwner: string | undefined;
+
+function scopedFetch(owner: string | null | undefined): typeof fetch {
+  return (input, init) => signedFetch(input, init, owner);
+}
 
 export function getSignedInnertube(): Promise<Innertube> {
-  signedInstance ??= create(signedFetch).then(
+  const id = config.ios ? confirmedYtIdentity() : null;
+  const owner = id && id !== 'anonymous' ? id : undefined;
+  if (owner !== signedOwner) {
+    signedOwner = owner;
+    signedInstance = null;
+  }
+  signedInstance ??= create(scopedFetch(owner)).then(
     (yt) => {
       // Lifts YouTube.js's "must be signed in" checks (library pages). With
       // no cookie and no OAuth token it adds no credentials of its own.
@@ -39,7 +50,7 @@ export function getSignedInnertube(): Promise<Innertube> {
       return yt;
     },
     (error: unknown) => {
-      signedInstance = null;
+      if (signedOwner === owner) signedInstance = null;
       throw error;
     },
   );
@@ -66,13 +77,15 @@ export async function getMusicClient(): Promise<Innertube> {
 // IndexedDB cache. They can run while the streaming client is starting up.
 const discovery = new Map<boolean, Promise<Innertube>>();
 
-export async function getDiscoveryClient(as: 'public' | 'current' | 'signed'): Promise<Innertube> {
+export async function getDiscoveryClient(as: 'public' | 'current' | 'signed', owner?: string | null): Promise<Innertube> {
   const signed = as === 'signed' || (as === 'current' && await signedInForBrowse());
-  const existing = discovery.get(signed);
+  // A history continuation retains this client's fetch function. Never
+  // put an owner-bound client into the shared signed discovery cache.
+  const existing = owner === undefined && discovery.get(signed);
   if (existing) return existing;
   const creating = import('youtubei.js/web').then(async ({ Innertube }) => {
     const yt = await Innertube.create({
-      fetch: checkBrowseAccess(signed ? signedFetch : discoveryFetch, signed),
+      fetch: checkBrowseAccess(signed ? scopedFetch(owner) : discoveryFetch, signed),
       generate_session_locally: true,
       retrieve_innertube_config: false,
       retrieve_player: false,
@@ -80,10 +93,10 @@ export async function getDiscoveryClient(as: 'public' | 'current' | 'signed'): P
     yt.session.logged_in = signed;
     return yt;
   }).catch((error: unknown) => {
-    discovery.delete(signed);
+    if (owner === undefined) discovery.delete(signed);
     throw error;
   });
-  discovery.set(signed, creating);
+  if (owner === undefined) discovery.set(signed, creating);
   return creating;
 }
 
@@ -103,6 +116,20 @@ function checkBrowseAccess(request: typeof fetch, signed = false): typeof fetch 
         throw new YouTubeAccessError('Check your YouTube sign-in.');
       }
       if (isYouTubeAccessDenied(data)) throw new YouTubeAccessError('YouTube declined this request. Try again later.');
+      // youtubei.js expects music shelves. Recognize a message-only Home
+      // before parsing drops the membership prompt. A promo mixed with real
+      // recommendations must never suppress those shelves.
+      if (signed && url.pathname.endsWith('/browse') && typeof init?.body === 'string' &&
+          /"browseId"\s*:\s*"FEmusic_home"/.test(init.body)) {
+        const tabs = data?.contents?.singleColumnBrowseResultsRenderer?.tabs;
+        const tab = tabs?.find((t: { tabRenderer?: { selected?: boolean } }) => t.tabRenderer?.selected) ?? tabs?.[0];
+        const rows = tab?.tabRenderer?.content?.sectionListRenderer?.contents;
+        const entries = rows?.length === 1 && rows[0]?.itemSectionRenderer?.contents;
+        const message = entries?.length === 1 && entries[0]?.messageRenderer;
+        if (message && /premium|프리미엄|FEmusic_upsell/i.test(JSON.stringify(message))) {
+          throw new MusicMembershipNotice('YouTube Music returned a Premium offer.');
+        }
+      }
       return data;
     };
     return response;
@@ -249,7 +276,7 @@ function decodeBase64(base64: string): Uint8Array<ArrayBuffer> {
 }
 
 /** InnerTube calls through the extension, signed as the chosen channel; the rest as simpleRequestFetch. */
-async function signedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+async function signedFetch(input: RequestInfo | URL, init?: RequestInit, expectedProfileId?: string | null): Promise<Response> {
   const request = input instanceof Request ? input : null;
   const url = new URL(request ? request.url : input.toString());
   if (!isInnertubeCall(url)) return simpleRequestFetch(input, init);
@@ -265,7 +292,8 @@ async function signedFetch(input: RequestInfo | URL, init?: RequestInit): Promis
 
   const response = await bridge.call(
     'yt.fetch',
-    { url: url.toString(), method, headers, ...(typeof body === 'string' && { body }), auth: true },
+    { url: url.toString(), method, headers, ...(typeof body === 'string' && { body }), auth: true,
+      ...(expectedProfileId !== undefined && { expectedProfileId }) },
     { ...(init?.signal && { signal: init.signal }) },
   );
   const payload = response.bodyEncoding === 'base64' ? decodeBase64(response.body) : response.body;

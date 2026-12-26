@@ -34,6 +34,7 @@ import {
   setTrackDisliked,
   removeFromPlaylist,
   removeFromHistory,
+  type AccountHomePage,
   type LikeStatus,
   type Paged,
 } from './api';
@@ -165,20 +166,24 @@ export function useHome(enabled = true) {
 // A stalled browse must not keep local listening history behind a spinner.
 // Each continuation has its own deadline. A late response cannot replace the
 // fallback or a newer attempt.
-async function accountPage(next: HomePageParam, signal: AbortSignal): Promise<Paged<Shelf[]>> {
+async function accountPage(channel: string, next: HomePageParam, signal: AbortSignal): Promise<AccountHomePage> {
+  const owner = channel.startsWith('session:') ? null : channel;
+  const attempt = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancel: (() => void) | undefined;
   try {
     signal.throwIfAborted();
     return await Promise.race([
-      next ? next() : fetchAccountHome(),
+      next ? next() : fetchAccountHome(owner, attempt.signal),
       new Promise<never>((_, reject) => {
         cancel = () => reject(signal.reason);
         signal.addEventListener('abort', cancel, { once: true });
-        timer = setTimeout(() => reject(new Error('YouTube Music timed out.')), 6_000);
+        timer = setTimeout(() => reject(new Error('Recommendations timed out.')), 6_000);
       }),
     ]);
   } finally {
+    // Prevent a late first response from starting another account request.
+    attempt.abort();
     if (cancel) signal.removeEventListener('abort', cancel);
     clearTimeout(timer);
   }
@@ -189,7 +194,7 @@ export function useAccountHome(channel: string, busy: boolean) {
     // Keep the public playlist query used by Search and signed-out Home separate.
     queryKey: [...accountHomeKey, channel],
     initialPageParam: null as HomePageParam,
-    queryFn: ({ pageParam, signal }) => accountPage(pageParam, signal),
+    queryFn: ({ pageParam, signal }) => accountPage(channel, pageParam, signal),
     getNextPageParam: (last) => last.data.length ? last.next ?? undefined : undefined,
     staleTime: STALE,
     gcTime: channel.startsWith('session:') ? 0 : STALE,

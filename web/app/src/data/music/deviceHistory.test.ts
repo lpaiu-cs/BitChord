@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/lib/queryClient';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { ensureYtAuth, ytAuthQueryKey } from '@/extension/useYtAuth';
-import { clearDeviceHistory, forgetPlay, recordPlays, recordSearch, recordSustainedPlay, rememberRating, rememberRelated, setDeviceHistoryEnabled } from './deviceHistory';
+import { clearDeviceHistory, forgetPlay, matchWatchHistory, recordPlays, recordShareState, recordSearch, recordSustainedPlay, rememberRating, rememberRelated, setDeviceHistoryEnabled } from './deviceHistory';
 import type { Track } from './types';
 
 const recordPlay = (track: Track, starts = 1) => recordPlays(Array<Track>(starts).fill(track));
@@ -30,6 +30,42 @@ beforeEach(() => {
 });
 
 describe('device history', () => {
+  it('keeps only a per-play outcome and does not save account watch rows or resurrect a removed song', () => {
+    queryClient.setQueryData(ytAuthQueryKey, channel);
+    const key = 'bitchord:ios:history:channel';
+    const id = track(1).videoId;
+    const receipt = 'first';
+    recordPlays([track(1)], receipt);
+    expect(saved(key).receipts).toBeUndefined();
+    recordShareState('other', id, 'sent', receipt);
+    expect(saved(key).listening[id].shareState).toBeUndefined();
+    matchWatchHistory('channel', new Set([id, 'unrelated01']));
+    recordShareState('channel', id, 'sent', receipt);
+    expect(saved(key).listening[id]).toMatchObject({ shareState: 'sent', count: 1, sustained: 0 });
+    expect(saved(key).watchMatches).toBeUndefined();
+    expect(queryClient.getQueryData([key])).toMatchObject({ watchMatches: [id] });
+    expect(localStorage.getItem(key)).not.toContain('unrelated01');
+    recordPlay(track(2));
+    recordShareState('channel', id, 'partial', receipt);
+    expect(saved(key).listening[id].shareState).toBe('partial');
+    const fresh = 'second';
+    recordPlays([track(1)], fresh);
+    recordShareState('channel', id, 'failed', receipt);
+    expect(saved(key).listening[id].shareState).toBeUndefined();
+    setDeviceHistoryEnabled(false);
+    const skipped = 'third';
+    expect(recordPlays([track(1)], skipped)).toBe(false);
+    setDeviceHistoryEnabled(true);
+    recordShareState('channel', id, 'sent', skipped);
+    recordShareState('channel', id, 'failed', fresh);
+    expect(saved(key).listening[id].shareState).toBeUndefined();
+    setDeviceHistoryEnabled(true);
+    forgetPlay(id);
+    recordShareState('channel', id, 'failed', fresh);
+    expect(saved(key).listening[id]).toBeUndefined();
+    expect(saved(key).tracks.map((t: Track) => t.videoId)).toEqual([track(2).videoId]);
+  });
+
   it('merges a detached queue once with the latest metadata, last-heard order and true play counts', () => {
     recordPlay(track(0));
     recordPlay(track(1));

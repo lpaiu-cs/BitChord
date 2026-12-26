@@ -8,8 +8,8 @@ const ALLOWED = [/^https:\/\/www\.youtube\.com\/api\/jnn\//];
 const ALLOWED_SIGNED = [/^https:\/\/(music|www)\.youtube\.com\/youtubei\/v1\//];
 /**
  * The play-reporting pings a player response nominates (playbackTracking):
- * playback, watchtime and atr, GET only. They're what puts a play in the
- * account's YouTube Music history (PlaybackTracker.kt on the phone).
+ * playback, watchtime and atr, GET only. A successful HTTP response does
+ * not guarantee that the play will appear in the account's watch history.
  */
 const STATS = /^https:\/\/(s|music|www)\.youtube\.com\/api\/stats\/(playback|watchtime|atr)(\?|$)/;
 const MUSIC_ORIGIN = 'https://music.youtube.com';
@@ -65,7 +65,7 @@ export async function ytFetch(request: YtFetchParams): Promise<HttpResponse> {
 async function signedYtFetch(request: YtFetchParams): Promise<HttpResponse> {
   const stats = STATS.test(request.url) && (request.method ?? 'GET') === 'GET';
   if (!stats && !ALLOWED_SIGNED.some((pattern) => pattern.test(request.url))) throw forbidden(request.url);
-  const identity = await activeIdentity();
+  const identity = await activeIdentity(request.expectedProfileId);
   if (!identity) throw new SignedOutError('Not signed in to YouTube Music.');
   const headers: Record<string, string> = {};
   for (const [key, value] of Object.entries(request.headers ?? {})) {

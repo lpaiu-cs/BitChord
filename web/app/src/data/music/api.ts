@@ -3,6 +3,7 @@ import { config } from '@/config';
 import { isYouTubeAccessDenied } from '@/playback/youtube/access';
 import { searchYouTubeVideos, youtubeAlbum, youtubeHome, youtubePlaylist, youtubeRadio, youtubeShelves } from './youtube';
 import { youtubeSuggestions } from './youtubeMappers';
+import { youtubeMusicFeed } from './youtubeMusicFeed';
 import type { Candidate } from '@/playback/queue/builder';
 import { getDiscoveryClient, getInnertube, getMusicClient, getSignedInnertube } from '@/playback/youtube/innertube';
 import { isExactArtistMatch, normalizedArtistName } from '@/lib/artistCredits';
@@ -71,13 +72,26 @@ export async function fetchHome(): Promise<Paged<Shelf[]>> {
   return homePage(await yt.music.getHomeFeed());
 }
 
-/** The iOS account feed only needs browse metadata. No player bootstrap or
- * public search, and never substitute an anonymous session for this one. */
-export async function fetchAccountHome(): Promise<Paged<Shelf[]>> {
-  const yt = await getDiscoveryClient('signed');
-  const page = homePage(await yt.music.getHomeFeed());
-  if (!page.data.length) throw new Error('No YouTube Music recommendations are available.');
-  return page;
+export interface AccountHomePage extends Paged<Shelf[]> {
+  /** Only the first page selects the source. Continuations stay on that feed. */
+  source?: 'youtube' | 'youtubeMusic';
+}
+
+/** Use the same profile-bound client for both services. A membership
+ * notice is not a refusal to read the regular YouTube Music tab. */
+export async function fetchAccountHome(owner: string | null, signal?: AbortSignal): Promise<AccountHomePage> {
+  const yt = await getDiscoveryClient('signed', owner);
+  signal?.throwIfAborted();
+  try {
+    const page = homePage(await yt.music.getHomeFeed());
+    if (!page.data.length) throw new Error('No YouTube Music recommendations are available.');
+    return { ...page, source: 'youtubeMusic' };
+  } catch (error) {
+    if (isYouTubeAccessDenied(error)) throw error;
+    const page = await youtubeMusicFeed(yt, signal);
+    if (!page) throw error;
+    return { ...page, source: 'youtube' };
+  }
 }
 
 /** The New page: YouTube Music's Explore, minus its podcast and mood carousels (mappers drop those). */

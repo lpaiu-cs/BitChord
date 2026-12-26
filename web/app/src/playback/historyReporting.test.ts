@@ -3,8 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { create } from 'zustand';
 
 const pings: string[] = [];
+const owners: Array<string | undefined> = [];
+const recordShareState = vi.fn();
+let owner: string | null = null;
+const config = { ios: false };
+vi.mock('@/config', () => ({ config }));
+vi.mock('@/data/music/deviceHistory', () => ({ recordShareState }));
 const ended = new Set<() => void>();
-const audio = { currentTime: 0 };
+const audio = { currentTime: 0, loading: false };
 const player = create<{ nowPlaying: { videoId: string } | null; status: string }>()(() => ({ nowPlaying: null, status: 'idle' }));
 const playbackTracking = {
   videostatsPlaybackUrl: { baseUrl: 'https://s.youtube.com/api/stats/playback' },
@@ -16,7 +22,9 @@ const pingBody = vi.fn(() => '');
 
 vi.mock('@/state/player', () => ({
   usePlayer: player,
+  currentPlayId: () => 'play-receipt',
   getAudio: () => audio,
+  getShownPlayhead: () => audio.loading ? null : ({ sec: audio.currentTime, paused: player.getState().status !== 'playing' }),
   onTrackEnded: (listener: () => void) => {
     ended.add(listener);
     return () => ended.delete(listener);
@@ -24,14 +32,15 @@ vi.mock('@/state/player', () => ({
 }));
 vi.mock('@/extension/bridge', () => ({
   getBridge: () => ({
-    call: async (_: string, { url }: { url: string }) => {
+    call: async (_: string, { url, expectedProfileId }: { url: string; expectedProfileId?: string }) => {
       pings.push(url);
+      owners.push(expectedProfileId);
       return { status: await pingStatus(), body: pingBody(), bodyEncoding: 'text' };
     },
   }),
 }));
 vi.mock('@/extension/useExtension', () => ({ extensionQueryKey: ['extension'] }));
-vi.mock('@/extension/useYtAuth', () => ({ ensureYtAuth: async () => ({ signedIn: true }) }));
+vi.mock('@/extension/useYtAuth', () => ({ ensureYtAuth: async () => ({ signedIn: true }), confirmedYtIdentity: () => owner }));
 vi.mock('@/lib/queryClient', () => ({
   queryClient: { getQueryData: () => ({ info: { capabilities: ['yt.stats'] } }), invalidateQueries: async () => {} },
 }));
@@ -43,7 +52,7 @@ vi.mock('./youtube/innertube', () => ({
   }),
 }));
 
-const { startHistoryReporting } = await import('./historyReporting');
+const { startHistoryReporting, useHistorySettings } = await import('./historyReporting');
 const playbacks = () => pings.filter((u) => u.includes('/playback')).length;
 
 describe('history reporting', () => {
@@ -51,8 +60,13 @@ describe('history reporting', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     player.setState({ nowPlaying: null, status: 'idle' });
-    pings.length = 0;
+    pings.length = owners.length = 0;
+    owner = null;
+    config.ios = false;
+    useHistorySettings.getState().setShare(true);
+    recordShareState.mockClear();
     audio.currentTime = 0;
+    audio.loading = false;
     execute.mockReset();
     pingStatus.mockReset();
     pingBody.mockReset();
@@ -80,6 +94,149 @@ describe('history reporting', () => {
     player.setState({ status: 'playing' });
     await vi.advanceTimersByTimeAsync(0);
     expect(playbacks()).toBe(2);
+  });
+
+  describe('iOS account history', () => {
+    const start = (videoId = 'abcdefghijk') => player.setState({ nowPlaying: { videoId }, status: 'playing' });
+    const tick = async (sec: number) => {
+      audio.currentTime = sec;
+      await vi.advanceTimersByTimeAsync(5_000);
+    };
+    beforeEach(() => {
+      config.ios = true;
+      owner = 'listener';
+    });
+
+    it('requires actual progress, uses one profile, and only reports continuous ranges', async () => {
+      audio.currentTime = 100;
+      start();
+      await tick(100);
+      await tick(175); // seek past the first 75s
+      expect(execute).not.toHaveBeenCalled();
+      await tick(180);
+      expect(playbacks()).toBe(1);
+      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'sent', 'play-receipt');
+      for (const t of [185, 190, 195, 200, 205]) await tick(t);
+      const first = new URL(pings[1]!).searchParams;
+      expect([first.get('st'), first.get('et')]).toEqual(['175', '205']);
+      await tick(8);
+      await tick(13);
+      player.setState({ status: 'paused' });
+      await vi.advanceTimersByTimeAsync(0);
+      const second = new URL(pings[2]!).searchParams;
+      expect([second.get('st'), second.get('et'), second.get('state')]).toEqual(['8', '13', 'paused']);
+      ended.forEach((listener) => listener());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(owners).toEqual(['listener', 'listener', 'listener']);
+    });
+
+    it('does not adopt another account while waiting for the native clock', async () => {
+      audio.loading = true;
+      start();
+      await tick(0);
+      owner = 'other';
+      audio.loading = false;
+      await tick(10);
+      await tick(15);
+      expect(execute).not.toHaveBeenCalled();
+      expect(pings).toEqual([]);
+    });
+
+    it('never submits guest playback retroactively when the listener signs in', async () => {
+      owner = 'anonymous';
+      start();
+      await tick(5);
+      owner = 'listener';
+      await tick(10);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it.each(['profile switch', 'share disabled'])('drops a late response on %s', async (change) => {
+      let finish!: (v: { data: Record<string, unknown> }) => void;
+      execute.mockImplementationOnce(() => new Promise((ok) => { finish = ok; }));
+      start();
+      await tick(5);
+      if (change === 'profile switch') owner = 'other';
+      else useHistorySettings.getState().setShare(false);
+      finish({ data: { playbackTracking } });
+      await tick(10);
+      expect(pings).toEqual([]);
+      expect(recordShareState).not.toHaveBeenCalled();
+    });
+
+    it('honors an unavailable track without attempting a report or another client', async () => {
+      execute.mockResolvedValueOnce({ data: { playabilityStatus: { status: 'UNPLAYABLE', reason: 'Premium' }, playbackTracking } });
+      start();
+      await tick(5);
+      await tick(10);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'unavailable', 'play-receipt');
+      expect(pings).toEqual([]);
+    });
+
+    it('keeps a failed request to a single attempt even on resume', async () => {
+      pingStatus.mockResolvedValueOnce(503);
+      start();
+      await tick(5);
+      player.setState({ status: 'paused' });
+      player.setState({ status: 'playing' });
+      await tick(10);
+      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'failed', 'play-receipt');
+      expect(pings).toHaveLength(1);
+    });
+
+    it('records late success without restarting a closed reporting session', async () => {
+      let finish!: (status: number) => void;
+      pingStatus.mockReturnValueOnce(new Promise((ok) => { finish = ok; }));
+      start();
+      await tick(5);
+      player.setState({ status: 'paused' });
+      ended.forEach((listener) => listener());
+      finish(204);
+      await tick(10);
+      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'sent', 'play-receipt');
+      expect(pings).toHaveLength(1);
+    });
+
+    it('blocks an owner even when the first denial arrives on a later track', async () => {
+      owner = 'late-refusal';
+      let finish!: (status: number) => void;
+      pingStatus.mockReturnValueOnce(new Promise((ok) => { finish = ok; }));
+      start();
+      await tick(5);
+      start('lmnopqrstuv');
+      finish(403);
+      await tick(10);
+      await tick(15);
+      expect(pings).toHaveLength(1);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(recordShareState).toHaveBeenCalledWith('late-refusal', 'abcdefghijk', 'declined', 'play-receipt');
+    });
+
+    it('retains the completed play receipt when the final report fails after close', async () => {
+      pingStatus.mockResolvedValueOnce(204).mockResolvedValueOnce(503);
+      start();
+      await tick(5);
+      ended.forEach((listener) => listener());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recordShareState).toHaveBeenLastCalledWith('listener', 'abcdefghijk', 'partial', 'play-receipt');
+    });
+
+    it('stops automatic reporting after a refusal including subsequent queue items for that owner', async () => {
+      owner = 'refused-profile';
+      pingStatus.mockResolvedValueOnce(429);
+      start();
+      await tick(5);
+      start('lmnopqrstuv');
+      await tick(10);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(pings).toHaveLength(1);
+      expect(recordShareState).toHaveBeenCalledWith('refused-profile', 'abcdefghijk', 'declined', 'play-receipt');
+      owner = 'other-profile';
+      start('abcdefghijk');
+      await tick(15);
+      expect(owners).toEqual(['refused-profile', 'other-profile']);
+    });
   });
 
   describe('access refusals', () => {

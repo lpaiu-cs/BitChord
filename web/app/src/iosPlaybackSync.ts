@@ -1,13 +1,13 @@
 import { useEffect } from 'react';
 import { config } from '@/config';
 import { restoreIosSleepTimer } from '@/playback/sleepTimer';
-import { recordPlays, recordSustainedPlay } from '@/data/music/deviceHistory';
+import { recordPlays, recordSustainedPlay, repeatPlay } from '@/data/music/deviceHistory';
 import { isPlaylistBrowseId } from '@/data/music/library';
 import { confirmedYtIdentity, ytAuthQueryKey } from '@/extension/useYtAuth';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
 import type { QueueEntry } from '@/playback/queue/timeline';
-import { acknowledgeIosPlay, confirmIosProfile, getCanonicalOrder, getShownPlayhead, reconnectIosAudio, restoreLastPlayback, restoreQueue, usePlayer, type RejoinedHistory } from '@/state/player';
+import { acknowledgeIosPlay, confirmIosProfile, currentPlayId, getCanonicalOrder, getShownPlayhead, reconnectIosAudio, restoreLastPlayback, restoreQueue, usePlayer, type RejoinedHistory } from '@/state/player';
 
 /** The whole queue, written when it changes. */
 const QUEUE_KEY = 'bitchord:ios:queue';
@@ -144,8 +144,9 @@ export function useIosPlaybackSync(): void {
     let lastProfile: string | undefined;
     let rejoined: RejoinedHistory | undefined;
     let heardEntry: string | undefined;
+    let heardPlay: string | undefined;
     let sample: { owner: string; videoId: string; position?: number; heard: number } | undefined;
-    const pending: Array<{ owner: string; id: string; track: RejoinedHistory['completed'][number] }> = [];
+    const pending: Array<{ owner: string; id: string; playId: string; track: RejoinedHistory['completed'][number] }> = [];
     const flush = (refresh = false) => {
       const identity = confirmedYtIdentity();
       if (!identity) return;
@@ -156,12 +157,18 @@ export function useIosPlaybackSync(): void {
       lastProfile = identity;
       const tracks = rejoined?.completed.splice(0) ?? [];
       if (identity !== rejoined?.historyProfile) tracks.length = 0;
+      let playId: string | undefined;
       for (const entry of pending.splice(0)) {
-        if (entry.owner === identity) tracks.push(entry.track);
+        if (entry.owner === identity) {
+          tracks.push(entry.track);
+          playId = entry.playId;
+        }
         acknowledgeIosPlay(entry.id);
       }
       const last = tracks.at(-1);
-      if (last && recordPlays(tracks)) sample = { owner: identity, videoId: last.videoId, heard: 0 };
+      if (last && recordPlays(tracks, playId)) {
+        sample = { owner: identity, videoId: last.videoId, heard: 0 };
+      }
     };
     const stopWaiting = queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated' || event.action.type !== 'success') return;
@@ -179,6 +186,7 @@ export function useIosPlaybackSync(): void {
         // playing. Its first playing event here only synchronizes the UI.
         if (session.heardCurrent) {
           heardEntry = session.entryId ?? undefined;
+          heardPlay = currentPlayId();
           rejoined.entryId = null;
         }
         savePlace();
@@ -191,8 +199,18 @@ export function useIosPlaybackSync(): void {
       // Loading, prefetching and restoring a paused queue aren't plays.
       const entry = s.queue[s.index];
       const now = s.nowPlaying;
-      if (s.status === 'playing' && entry && now?.videoId === entry.track.videoId && entry.entryId !== heardEntry && now.title) {
+      const playId = currentPlayId();
+      const audible = s.status === 'playing' && entry && now?.videoId === entry.track.videoId && !!now.title;
+      if (audible && entry.entryId === heardEntry && heardPlay && playId !== heardPlay) {
+        // AVPlayer counts consecutive loops of a queue slot once. Rotate
+        // only its delivery receipt, including a start awaiting identity.
+        const waiting = pending.at(-1);
+        if (waiting?.playId === heardPlay) waiting.playId = playId;
+        else repeatPlay(now.videoId, heardPlay, playId);
+        heardPlay = playId;
+      } else if (audible && entry.entryId !== heardEntry) {
         heardEntry = entry.entryId;
+        heardPlay = playId;
         sample = undefined;
         const track = {
           ...entry.track, title: now.title, thumbnail: now.artworkUrl, durationSec: now.durationSec || null,
@@ -202,7 +220,7 @@ export function useIosPlaybackSync(): void {
         const owner = restored ? rejoined?.historyProfile : confirmedYtIdentity() ?? lastProfile;
         if (restored && rejoined) rejoined.entryId = null;
         if (owner) {
-          pending.push({ owner, id: entry.entryId, track });
+          pending.push({ owner, id: entry.entryId, playId, track });
           if (pending.length > 100) pending.shift();
           flush();
         }

@@ -194,6 +194,9 @@ export type BridgeEvent =
 
 /** A signed-in request is the same exchange with `auth` set; the extension adds the session. */
 export interface YtFetchParams extends HttpRequest {
+  /** Bind a history read or report to its owner. Null means a verified
+   * session without a stable profile. Never forwarded to the network. */
+  expectedProfileId?: string | null;
   /** Send it as the chosen channel (cookies, SAPISIDHASH, X-Goog-AuthUser/PageId). */
   auth?: boolean;
 }
