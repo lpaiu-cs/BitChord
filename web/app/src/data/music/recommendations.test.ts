@@ -12,6 +12,18 @@ const stats = (count: number, sustained = 0, days = 0) =>
   ({ count, sustained, lastPlayedAt: NOW - days * 86_400_000 });
 
 describe('Home based on local listening', () => {
+  it('uses account matches only to reorder familiar songs without changing local counts or artist searches', () => {
+    const tracks = [song(1, 'First'), song(2, 'Second')];
+    const plays = { [id(1)]: stats(2), [id(2)]: stats(2) };
+    const local = listeningProfile(tracks, plays, NOW);
+    const linked = listeningProfile(tracks, plays, NOW, {}, [id(2), id(999)]);
+    expect(local.replay.map((t) => t.videoId)).toEqual([id(1), id(2)]);
+    expect(linked.replay.map((t) => t.videoId)).toEqual([id(2), id(1)]);
+    expect(discoveryArtists(linked)).toEqual(discoveryArtists(local));
+    expect(linked.scores).toEqual(local.scores);
+    expect(plays[id(2)]).toEqual(stats(2));
+  });
+
   it('boosts an explicit like and excludes dislikes from seeds, replays and both candidate sources', () => {
     const profile = listeningProfile([song(1, 'Skipped'), song(2, 'New'), song(3, 'Favorite')],
       { [id(1)]: stats(100, 98) }, NOW, {

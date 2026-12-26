@@ -479,13 +479,14 @@ async function readAuthState(refresh: boolean): Promise<YtAuthState> {
 }
 
 /** The identity signed requests use right now, or null when they can't be made. */
-export async function activeIdentity(): Promise<Identity | null> {
+export async function activeIdentity(expectedProfileId?: string): Promise<Identity | null> {
   const revision = prefsRevision;
   const prefs = await loadPrefs();
   if (!prefs.connected || (await signingSecret()) === null) return null;
   const read = await accounts(false);
   const active = await chooseChannel(read, prefs);
-  if (playback && (revision !== prefsRevision || read !== cache)) return null;
+  if (expectedProfileId !== undefined && (!expectedProfileId || !active || await profileId(active) !== expectedProfileId)) return null;
+  if ((playback || expectedProfileId !== undefined) && (revision !== prefsRevision || read !== cache)) return null;
   return active && { authUser: active.authUser, pageId: active.pageId };
 }
 

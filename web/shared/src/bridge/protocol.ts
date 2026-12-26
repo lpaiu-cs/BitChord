@@ -194,6 +194,8 @@ export type BridgeEvent =
 
 /** A signed-in request is the same exchange with `auth` set; the extension adds the session. */
 export interface YtFetchParams extends HttpRequest {
+  /** Refuse to report an iOS play under a different active profile. Never sent as a header. */
+  expectedProfileId?: string;
   /** Send it as the chosen channel (cookies, SAPISIDHASH, X-Goog-AuthUser/PageId). */
   auth?: boolean;
 }

@@ -236,3 +236,13 @@ it('ignores a delayed refresh of a missing channel after the user has picked its
     expect(args).toEqual([{ session: 'current', channelId: '0:own', profileId: selected.active?.profileId }]);
   }
 });
+
+it('will not sign a history report for a different owner of the same channel slot', async () => {
+  const first = await readProfile('0', 'user@example.org', '1111111111||');
+  const owner = first.active!.profileId!;
+  expect(owner).toBeTruthy();
+  expect(await activeIdentity(owner)).not.toBeNull();
+  await readProfile('0', 'user@example.org', '2222222222||');
+  expect(await activeIdentity(owner)).toBeNull();
+  expect(await activeIdentity('')).toBeNull();
+});

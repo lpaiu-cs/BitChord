@@ -93,7 +93,9 @@ export default function AccountSettingsPage() {
             detail={
               present && !extension.extension.info.capabilities.includes('yt.stats')
                 ? 'Update the BitChord extension to share: this version can’t send plays to YouTube.'
-                : 'Songs you play here go to your YouTube Music history and shape its recommendations.'
+                : config.ios
+                  ? 'Share new plays using an unofficial connection. YouTube may decline or omit them. Check Recently Played › YouTube for matches. Earlier plays are never uploaded.'
+                  : 'Send new plays to YouTube. YouTube decides whether to save them or use them for recommendations.'
             }
             icon={<History size={18} />}
             checked={shareHistory}

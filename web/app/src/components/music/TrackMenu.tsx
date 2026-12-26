@@ -478,6 +478,17 @@ function TrackMenuItems({
       )}
 
       <MenuSeparator />
+      {config.ios && !isAddonTrack && /^[\w-]{11}$/.test(track.videoId) && (
+        <MenuItem icon={<VideoIcon size={17} />} description="Listen on the YouTube site with its own history settings"
+          onSelect={() => {
+            onClose();
+            const player = usePlayer.getState();
+            if (player.status === 'playing') player.togglePlay();
+            window.open('https://www.youtube.com/watch?v=' + track.videoId, '_blank', 'noopener,noreferrer');
+          }}>
+          Open in YouTube
+        </MenuItem>
+      )}
       {config.ios && !isAddonTrack && (
         <MenuItem
           icon={<ListMusic size={17} />}

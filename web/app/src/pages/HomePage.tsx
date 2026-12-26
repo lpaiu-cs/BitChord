@@ -70,9 +70,9 @@ function AccountHome({ channel }: { channel: string }) {
 }
 
 function DeviceHome({ localOnly = false, retry }: { localOnly?: boolean; retry?: () => void }) {
-  const { tracks, enabled, checking, listening, related, ratings } = useDeviceHistory();
-  const profile = useMemo(() => listeningProfile(enabled ? tracks : [], listening, Date.now(), ratings),
-    [enabled, tracks, listening, ratings]);
+  const { tracks, enabled, checking, listening, related, ratings, watchMatches } = useDeviceHistory();
+  const profile = useMemo(() => listeningProfile(enabled ? tracks : [], listening, Date.now(), ratings, watchMatches),
+    [enabled, tracks, listening, ratings, watchMatches]);
   // Give the local bridge a moment to identify the profile before starting
   // public playlist requests. A slow account check must not block browsing.
   const [waited, setWaited] = useState(false);
