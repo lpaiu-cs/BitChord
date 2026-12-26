@@ -60,7 +60,9 @@ final class NativeAudioPlayer {
 
         var historyProfile: String?
         var errorWhilePlaying = false
-        var awaitingNetwork = false
+        enum NetworkWait { case initial, recovery }
+        var networkWait: NetworkWait?
+        var awaitingNetwork: Bool { networkWait != nil }
         var sourceError: NativeStreamError?
         var errorMessage: String?
         var hasAccount = false
@@ -94,6 +96,7 @@ final class NativeAudioPlayer {
         var lastClock = 0.0
         var wantsPlay: Bool
         var ready = false
+        var sessionPrepared = false
         var seeking = false
         var seekSerial = 0
         var revision = 0
@@ -180,6 +183,7 @@ final class NativeAudioPlayer {
     private let hold: BackgroundHold
     private let emit: ([String: Any]) -> Void
     private let makeItem: (URL) -> AVPlayerItem
+    private let activateSession: () throws -> Void
     private var networkAvailable = true
     private var metered = false
     private var active: Track?
@@ -202,7 +206,13 @@ final class NativeAudioPlayer {
 
     init(hold: BackgroundHold, center: NotificationCenter = .default, makeItem: @escaping (URL) -> AVPlayerItem = { AVPlayerItem(url: $0) },
          resolve: Resolver? = nil, radio: Radio? = nil, resolver: NativeStreamResolver? = nil,
+         activateSession: @escaping () throws -> Void = {
+             let session = AVAudioSession.sharedInstance()
+             if session.category != .playback { try session.setCategory(.playback, mode: .default) }
+             try session.setActive(true)
+         },
          emit: @escaping ([String: Any]) -> Void) {
+        self.activateSession = activateSession
         self.resolve = resolve
         self.resolver = resolver
         if let resolver {
@@ -239,7 +249,7 @@ final class NativeAudioPlayer {
         }
         for name in [AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
                      AVAudioSession.mediaServicesWereResetNotification, UIApplication.didEnterBackgroundNotification,
-                     UIApplication.significantTimeChangeNotification] {
+                     UIApplication.willResignActiveNotification, UIApplication.significantTimeChangeNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 MainActor.assumeIsolated { self?.sessionChanged(note) }
             })
@@ -417,6 +427,7 @@ final class NativeAudioPlayer {
                 active = track
                 spare = nil
                 interruptionID = nil
+                trace("load", track)
                 if track.wantsPlay { hold.hold(seconds: 25) }
             } else {
                 spare = track
@@ -666,14 +677,30 @@ final class NativeAudioPlayer {
         else { track.deadline?.invalidate() }
     }
 
-    private func play(_ track: Track) {
+    private func play(_ track: Track, retrySession: Bool = true) {
         expireSleepTimer()
         guard track === active, track.wantsPlay, track.state != "error" else { return }
         do {
-            let session = AVAudioSession.sharedInstance()
-            if session.category != .playback { try session.setCategory(.playback, mode: .default) }
-            try session.setActive(true)
+            if !track.sessionPrepared { try activateSession() }
+            track.sessionPrepared = false
         } catch {
+            trace("sessionFailed", track, code: (error as NSError).code)
+            // A route handoff can briefly refuse audio focus. Keep the
+            // ready item and retry activation once, with no network work.
+            if retrySession, track.ready, !track.started {
+                track.state = "waiting"
+                track.deadline?.invalidate()
+                track.deadline = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self, weak track] timer in
+                    MainActor.assumeIsolated {
+                        guard let self, let track, track.deadline === timer, track.ready,
+                              !track.seeking, track.state == "waiting" else { return }
+                        track.deadline = nil
+                        self.play(track, retrySession: false)
+                    }
+                }
+                send(track, "waiting")
+                return
+            }
             fail(track, message: "The iOS audio session could not start.")
             return
         }
@@ -719,6 +746,7 @@ final class NativeAudioPlayer {
         track.pendingEndRoute = nil
         track.resetBufferWatch()
         track.errorWhilePlaying = false
+        track.sessionPrepared = false
         track.wantsPlay = false
         track.player.pause()
         if track === active {
@@ -855,6 +883,20 @@ final class NativeAudioPlayer {
         finish(track)
     }
 
+    private func waitForNetwork(_ track: Track, _ reason: Track.NetworkWait) {
+        track.networkWait = reason
+        track.state = "waiting"
+        track.deadline?.invalidate()
+        track.deadline = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self, weak track] timer in
+            MainActor.assumeIsolated {
+                guard let self, let track, track.deadline === timer, track.awaitingNetwork else { return }
+                self.fail(track, networkWaitExpired: true)
+            }
+        }
+        hold.hold(seconds: 30)
+        send(track, "waiting")
+    }
+
     private func fail(_ track: Track, message: String? = nil, networkWaitExpired: Bool = false) {
         guard track.state != "error", track.state != "ended" else { return }
         // The status observer and the end notification can describe the
@@ -872,18 +914,7 @@ final class NativeAudioPlayer {
         if message == nil, track.refusalStatus == nil, canResolve(track), track.wantsPlay,
            track === active, track.sourceError == nil || track.sourceError == .transient {
             if !networkAvailable, !track.awaitingNetwork {
-                track.awaitingNetwork = true
-                track.state = "waiting"
-                track.deadline = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self, weak track] timer in
-                    MainActor.assumeIsolated {
-                        guard let self, let track, track.deadline === timer, track.awaitingNetwork else { return }
-                        self.fail(track, networkWaitExpired: true)
-                    }
-                }
-                // Failure can precede the player's buffering notification.
-                // Keep the same background task through this silent gap.
-                hold.hold(seconds: 30)
-                send(track, "waiting")
+                waitForNetwork(track, .recovery)
                 return
             }
             if networkAvailable, track.beginRetry() {
@@ -899,7 +930,8 @@ final class NativeAudioPlayer {
             if advance(track, reason: "skip") { return }
         }
         track.pendingEndRoute = nil
-        track.awaitingNetwork = false
+        track.networkWait = nil
+        track.sessionPrepared = false
         track.errorWhilePlaying = track.wantsPlay
         track.state = "error"
         if canResolve(track) { track.wantsPlay = false }
@@ -1016,6 +1048,19 @@ final class NativeAudioPlayer {
         }
         guard let track = active else { return }
         switch note.name {
+        case UIApplication.willResignActiveNotification:
+            // A listener can lock the phone immediately after tapping Play.
+            // Claim audio while still in the foreground, only for an actual
+            // start in progress. An interruption or unplug clears this flag.
+            guard track.wantsPlay, !track.started, !track.ready, !track.sessionPrepared,
+                  track.state == "waiting", !track.awaitingNetwork else { return }
+            do {
+                try activateSession()
+                track.sessionPrepared = true
+                trace("sessionPrepared", track)
+            } catch {
+                trace("sessionDeferred", track, code: (error as NSError).code)
+            }
         case UIApplication.didEnterBackgroundNotification:
             trace("background", track)
             refillRadio(track)
@@ -1177,7 +1222,7 @@ extension NativeAudioPlayer {
             return
         }
         if reconnected && track.awaitingNetwork && track.wantsPlay {
-            if track.beginRetry() { selectSource(track) } else { fail(track) }
+            if track.networkWait == .initial || track.beginRetry() { selectSource(track) } else { fail(track) }
         } else if reconnected && track.state == "waiting" && !track.awaitingNetwork {
             prepareRecovery(track)
         } else {
@@ -1227,8 +1272,9 @@ extension NativeAudioPlayer {
     }
 
     private func selectSource(_ track: Track, prepared: Preparation? = nil, delay: Double = 0) {
-        track.awaitingNetwork = false
+        track.networkWait = nil
         track.lookup?.cancel()
+        track.lookup = nil
         track.unobserve()
         track.player.pause()
         discardAhead(track)
@@ -1238,6 +1284,13 @@ extension NativeAudioPlayer {
         track.resumedPausedState = false
         track.errorMessage = nil
         track.sourceError = nil
+        // An explicit start between connections has not made a request yet.
+        // Remain cancellable and keep both real retries for the new path.
+        if !networkAvailable, track === active, track.wantsPlay, !track.started,
+           track.retries.isEmpty, prepared == nil, track.denials[track.entryId] == nil {
+            waitForNetwork(track, .initial)
+            return
+        }
         if track === active && track.wantsPlay { hold.hold(seconds: 25) }
         if delay > 0 { send(track, "waiting") }
         let pending = prepared?.task ?? request(for: track, delay: delay)
@@ -1260,6 +1313,7 @@ extension NativeAudioPlayer {
             switch result {
             case .failure(let error):
                 track.sourceError = error as? NativeStreamError ?? .transient
+                self.trace(track.sourceError == .transient ? "lookupFailed" : "lookupRejected", track)
                 self.fail(track)
             case .success(let source):
                 if !permitted {
@@ -1274,6 +1328,7 @@ extension NativeAudioPlayer {
                 track.signed = source.signed
                 track.client = "VISIONOS"
                 track.format = url.absoluteString.contains("m3u8") ? "HLS AAC" : "file"
+                self.trace("sourceReady", track)
                 if track.title.isEmpty || track.title == "BitChord" { track.title = source.media.title }
                 if track.artist.isEmpty { track.artist = source.media.artist }
                 if track.artwork == nil { track.artwork = source.media.artwork }
@@ -1338,6 +1393,7 @@ extension NativeAudioPlayer {
         track.artwork = entry.artwork
         track.knownDuration = entry.duration
         track.started = false
+        track.sessionPrepared = false
         track.identity = track.nextIdentity
         track.hasAccount = track.nextHasAccount
         track.channelId = track.identity?.channel
@@ -1396,10 +1452,10 @@ extension NativeAudioPlayer {
         }
     }
 
-    private func trace(_ event: String, _ track: Track) {
+    private func trace(_ event: String, _ track: Track, code: Int? = nil) {
         PlaybackDiagnostics.shared.record(event, sequence: track.sequence, position: track.position,
             buffered: track.bufferedAhead, rate: track.player.rate, reason: track.player.reasonForWaitingToPlay?.rawValue ?? "-",
-            error: (track.item?.error as NSError?)?.code ?? 0, status: track.refusalStatus ?? 0,
+            error: code ?? (track.item?.error as NSError?)?.code ?? 0, status: track.refusalStatus ?? 0,
             background: UIApplication.shared.applicationState == .background)
     }
 }

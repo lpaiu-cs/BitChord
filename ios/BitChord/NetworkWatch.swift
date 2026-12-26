@@ -11,6 +11,7 @@ final class NetworkWatch {
     private(set) var available = true
     private(set) var expensive = false
     private(set) var constrained = false
+    private(set) var hasPath = false
     var onChange: (() -> Void)?
 
     private let monitor = NWPathMonitor()
@@ -21,7 +22,8 @@ final class NetworkWatch {
             let expensive = path.isExpensive
             let constrained = path.isConstrained
             Task { @MainActor in
-                guard let self, self.available != available || self.expensive != expensive || self.constrained != constrained else { return }
+                guard let self, !self.hasPath || self.available != available || self.expensive != expensive || self.constrained != constrained else { return }
+                self.hasPath = true
                 self.available = available
                 self.expensive = expensive
                 self.constrained = constrained

@@ -397,6 +397,34 @@ it('waits for the catalogue cut on a Music Only Next tap and loads it once', asy
   expect(player().nowPlaying?.videoId).toBe(third);
 });
 
+it('starts the original after a short Music Only wait and keeps a late match for a later tap', async () => {
+  state.usePlayer.setState({ preferMusicOnly: true });
+  let finish!: (track: Track) => void;
+  audioVersion.mockImplementation(() => new Promise<Track>((resolve) => { finish = resolve; }));
+  vi.useFakeTimers();
+  try {
+    player().playTrack(song(first), { type: 'home', title: 'On Repeat' });
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(calls('load')).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2);
+    await vi.waitFor(() => expect(calls('load')).toHaveLength(1));
+    expect(calls('load')[0]).toMatchObject({ videoId: first });
+    notify('ready');
+    notify('playing');
+    finish(song(third));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(player().nowPlaying?.videoId).toBe(first);
+    expect(rows()[0]?.videoId).toBe(first);
+    expect(calls('load')).toHaveLength(1);
+    player().playTrack(song(first), { type: 'home', title: 'On Repeat' });
+    await vi.waitFor(() => expect(calls('load')).toHaveLength(2));
+    expect(calls('load')[1]).toMatchObject({ videoId: third });
+    expect(audioVersion).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('evaluates the new Music Only neighbour on the second of two immediate Next taps', async () => {
   const cut = 'zyxwvutsrqp';
   state.usePlayer.setState({ preferMusicOnly: true });

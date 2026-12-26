@@ -57,18 +57,12 @@ final class NativeQueueTests: XCTestCase {
         var requests: [String] = []
         var signatures: [Bool] = []
         var beforeAnswer: (String) async throws -> Void = { _ in }
+        var beforeActivation: () throws -> Void = {}
+        var activations = 0
         var transitions: [[String: Any]] { events.filter { $0["event"] as? String == "transition" } }
 
         init() throws {
-            audio = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-            let file = try AVAudioFile(forWriting: audio, settings: [
-                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1,
-                AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
-            ])
-            let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 16000 * 30))
-            samples.frameLength = samples.frameCapacity
-            samples.floatChannelData?[0].initialize(repeating: 0, count: Int(samples.frameLength))
-            try file.write(from: samples)
+            audio = try makeSilentAudioFixture()
         }
 
         deinit { try? FileManager.default.removeItem(at: audio) }
@@ -87,7 +81,11 @@ final class NativeQueueTests: XCTestCase {
                 requests.append(video)
                 try await beforeAnswer(video)
                 return try XCTUnwrap(URL(string: "https://rr1.example.googlevideo.com/\(video)"))
-            }, radio: radio) { [self] in events.append($0) }
+            }, radio: radio, activateSession: { [self] in
+                activations += 1
+                try beforeActivation()
+                try AVAudioSession.sharedInstance().setActive(true)
+            }) { [self] in events.append($0) }
         }
 
         func queue(_ player: NativeAudioPlayer, _ entries: [Entry], index: Int = 0, mode: String = "off",
@@ -123,6 +121,63 @@ final class NativeQueueTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 25_000_000)
             }
         }
+    }
+
+    func testLockDuringFirstLookupPreparesOnlyAnIntendedStart() async throws {
+        let fixture = try Fixture()
+        let gate = Gate()
+        let player = fixture.player()
+        defer { gate.release(); player.reset() }
+        fixture.beforeAnswer = { _ in await gate.wait() }
+        try player.handle(["action": "load", "id": "session", "entryId": first.id,
+                           "videoId": first.video, "autoplay": true])
+        try await fixture.waitFor { gate.pending }
+        XCTAssertEqual(fixture.activations, 0)
+        fixture.center.post(name: UIApplication.willResignActiveNotification, object: nil)
+        fixture.center.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertEqual(fixture.activations, 1)
+        gate.release()
+        try await fixture.playing(first, sequence: 0)
+        XCTAssertEqual(fixture.activations, 1, "Don't reacquire audio focus from the background")
+        try player.handle(["action": "pause", "id": "session"])
+        try player.handle(["action": "load", "id": "paused", "videoId": second.video, "autoplay": false])
+        fixture.center.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertEqual(fixture.activations, 1)
+    }
+
+    func testAudioSessionRetryReusesReadyItemAndStopsAfterOneFailure() async throws {
+        for succeeds in [true, false] {
+            let fixture = try Fixture()
+            let player = fixture.player()
+            defer { player.reset() }
+            var firstTry = true
+            fixture.beforeActivation = {
+                defer { firstTry = false }
+                if firstTry || !succeeds { throw NSError(domain: "test", code: 42) }
+            }
+            try player.handle(["action": "load", "id": "session", "entryId": first.id,
+                               "videoId": first.video, "autoplay": true])
+            try await fixture.waitFor { fixture.events.last?["event"] as? String == (succeeds ? "playing" : "error") }
+            XCTAssertEqual(fixture.requests, [first.video])
+            XCTAssertEqual(fixture.activations, 2)
+            XCTAssertEqual(fixture.items.count, 1)
+        }
+    }
+
+    func testUnplugCancelsAudioSessionRetry() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        fixture.beforeActivation = { throw NSError(domain: "test", code: 42) }
+        try player.handle(["action": "load", "id": "session", "videoId": first.video, "autoplay": true])
+        try await fixture.waitFor { fixture.activations == 1 }
+        fixture.center.post(name: AVAudioSession.routeChangeNotification, object: nil, userInfo: [
+            AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+        ])
+        try await Task.sleep(nanoseconds: 650_000_000)
+        XCTAssertEqual(fixture.activations, 1)
+        XCTAssertEqual(fixture.events.last?["event"] as? String, "pause")
+        XCTAssertFalse(fixture.events.contains { $0["event"] as? String == "playing" })
     }
 
     func testRejectsAmbiguousAndStaleQueueSnapshots() {
@@ -565,6 +620,45 @@ final class NativeQueueTests: XCTestCase {
         XCTAssertFalse(progress.isStuck(position: 29.91, loadedEnd: 40, now: 60))
         XCTAssertFalse(progress.isStuck(position: 30.45, loadedEnd: 40, now: 118))
         XCTAssertTrue(progress.isStuck(position: 30.45, loadedEnd: 40, now: 178))
+    }
+
+    func testTapBetweenConnectionsKeepsBothRetriesForTheNewNetwork() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        player.networkChanged(available: false, metered: false)
+        try player.handle(["action": "load", "id": "session", "entryId": first.id, "videoId": first.video, "autoplay": true])
+        try await fixture.waitFor { fixture.events.last?["event"] as? String == "waiting" }
+        XCTAssertTrue(fixture.requests.isEmpty)
+        var failures = 2
+        fixture.beforeAnswer = { _ in
+            if failures > 0 {
+                failures -= 1
+                throw NativeStreamError.transient
+            }
+        }
+        player.networkChanged(available: true, metered: true)
+        try await fixture.playing(first, sequence: 0)
+        XCTAssertEqual(fixture.requests, Array(repeating: first.video, count: 3))
+        XCTAssertEqual(fixture.items.count, 1)
+    }
+
+    func testReplacingAndPausingAnOfflineSelectionDoesNotPlayOnReconnect() async throws {
+        let fixture = try Fixture()
+        let player = fixture.player()
+        defer { player.reset() }
+        player.networkChanged(available: false, metered: false)
+        for entry in [first, second] {
+            try player.handle(["action": "load", "id": entry.id, "entryId": entry.id, "videoId": entry.video, "autoplay": true])
+        }
+        try player.handle(["action": "pause", "id": second.id])
+        player.networkChanged(available: true, metered: false)
+        await Task.yield()
+        XCTAssertTrue(fixture.requests.isEmpty)
+        XCTAssertEqual(fixture.events.last?["event"] as? String, "pause")
+        try player.handle(["action": "play", "id": second.id])
+        try await fixture.playing(second, sequence: 0)
+        XCTAssertEqual(fixture.requests, [second.video])
     }
 
     func testReconnectAfterFailureUsesSavedPositionWithoutWebKit() async throws {
