@@ -1,5 +1,6 @@
 import { config } from '@/config';
 import { botguard } from '@/playback/youtube/botguard';
+import { isYouTubeAccessDenied } from '@/playback/youtube/access';
 import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { getInnertube, getSignedInnertube } from '@/playback/youtube/innertube';
 import { resolvePlayer, UnplayableError, usesWebPo, VerificationRequiredError } from '@/playback/youtube/resolver';
@@ -56,7 +57,7 @@ export async function fetchTrackAudio(
     const end = total ? Math.min(total, at + CHUNK_BYTES) - 1 : at + CHUNK_BYTES - 1;
     url.searchParams.set('range', `${at}-${end}`);
     const response = await fetch(url, { signal, credentials: 'omit' });
-    if (response.status === 403 && refusals < MAX_REFUSALS) {
+    if (!config.ios && response.status === 403 && refusals < MAX_REFUSALS) {
       // googlevideo sometimes refuses a URL part-way through; a fresh one
       // (another player response) carries on from the same byte.
       refusals++;
@@ -121,7 +122,7 @@ async function resolveAsPlayerWould(videoId: string, session: AudioSession) {
     try {
       return await resolvePlayer(await getSignedInnertube(), videoId, new Set(), true);
     } catch (error) {
-      if (error instanceof VerificationRequiredError) throw error;
+      if (error instanceof VerificationRequiredError || (config.ios && isYouTubeAccessDenied(error))) throw error;
       // The anonymous route below still has the track.
     }
   }

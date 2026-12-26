@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { YTMusic, YTNodes } from 'youtubei.js';
 import { fetchAlbum, fetchBrowse, fetchHome, fetchPlaylist, fetchRadio, fetchSuggestions, searchSongs } from './api';
+import { isYouTubeAccessDenied } from '@/playback/youtube/access';
 import { mapAlbum } from './mappers';
 import { searchYouTubePlaylists, searchYouTubeVideos, youtubeHistory } from './youtube';
 import { youtubeTracks } from './youtubeMappers';
@@ -125,7 +126,9 @@ describe('YouTube WEB on iOS', () => {
       title: { runs: [{ text: 'No results found' }] }, icon: { iconType: 'EMPTY_SEARCH' },
     });
     search.mockResolvedValueOnce({ results: [prompt] }).mockResolvedValueOnce({ results: [empty] });
-    await expect(searchYouTubeVideos('test')).rejects.toThrow('Confirm your age');
+    const result = searchYouTubeVideos('test');
+    await expect(result).rejects.toThrow('Confirm your age');
+    expect(await result.catch(isYouTubeAccessDenied)).toBe(false);
     expect(search).toHaveBeenCalledTimes(1);
     expect((await searchYouTubeVideos('none')).data).toEqual([]);
   });
@@ -166,6 +169,12 @@ describe('YouTube WEB on iOS', () => {
     execute.mockRejectedValueOnce(new Error('no mix')).mockResolvedValueOnce(watch([], [video, lockup()]));
     const page = await fetchBrowse({ browseId: 'related', params: video.video_id });
     expect(page.tracks.map((t) => t.videoId)).toEqual(['bbbbbbbbbbb']);
+  });
+
+  it.each([401, 403, 429])('does not replace a denied mix with a second watch request (HTTP %i)', async (code) => {
+    execute.mockRejectedValueOnce(new Error('Request failed with status code ' + code));
+    await expect(fetchRadio(video.video_id)).rejects.toThrow(String(code));
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it('reads the account history in date-section order with older pages', async () => {

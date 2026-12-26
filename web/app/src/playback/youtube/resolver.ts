@@ -3,6 +3,7 @@ import { config } from '@/config';
 import { connection } from '@/lib/connection';
 import { trackLog } from '../trackLog';
 import { botguard } from './botguard';
+import { isYouTubeAccessDenied, isYouTubeVerification, YouTubeAccessError } from './access';
 import { iosAudioPlaylist } from './iosAudio';
 
 /**
@@ -197,7 +198,7 @@ export async function playerRequest(
 }
 
 /** YouTube needs the listener to act. Stop this attempt, but let them retry after verification. */
-export class VerificationRequiredError extends Error {
+export class VerificationRequiredError extends YouTubeAccessError {
   override readonly name = 'VerificationRequiredError';
 
   constructor() {
@@ -260,8 +261,8 @@ export function resolveAhead(yt: Innertube, videoId: string, prepareHls = false)
     // discarded queue entry must not produce an unhandled rejection.
     void playlist.catch(() => {});
   }, (error: unknown) => {
-    // A check is handed to the player once. Queue edits must not retry it.
-    if (ahead === asked && !(error instanceof VerificationRequiredError)) ahead = null;
+    // A refusal is handed to the player once. Queue edits must not retry it.
+    if (ahead === asked && !isYouTubeAccessDenied(error)) ahead = null;
   });
 }
 
@@ -302,7 +303,7 @@ export async function resolvePlayer(
       trackLog.d(`${resolved.client} answered ahead of time`, videoId);
       return { ...resolved, prefetched: true, preparedAudio: taken.preparedAudio };
     } catch (error) {
-      if (error instanceof VerificationRequiredError) throw error;
+      if (isYouTubeAccessDenied(error)) throw error;
       // Asked again below, as if it never had been.
     }
   }
@@ -317,6 +318,12 @@ export async function resolvePlayer(
     const started = performance.now();
     try {
       const response = await playerRequest(yt, videoId, client);
+      if (config.ios) {
+        // VideoInfo can turn a raw ERROR response into a generic "unavailable".
+        const data = response.data?.playerResponse ?? response.data;
+        if (isYouTubeVerification(data?.playabilityStatus)) throw new VerificationRequiredError();
+        if (isYouTubeAccessDenied(data)) throw new YouTubeAccessError('YouTube declined this request. Try again later.');
+      }
       const info = new YT.VideoInfo([response], yt.actions, Utils.generateRandomString(16));
       const status = info.playability_status?.status;
       const ms = Math.round(performance.now() - started);
@@ -330,7 +337,7 @@ export async function resolvePlayer(
       const reason = info.playability_status?.reason ?? (status === 'OK' ? 'no audio stream in the response' : status ?? 'no status');
       // "Sign in to confirm your age" is a track restriction. Other checks
       // must not blacklist the song or its only iOS client, or cycle identities.
-      if (!AGE_GATE.test(reason) && VERIFY.test(reason)) {
+      if (config.ios ? isYouTubeVerification(info.playability_status) : !AGE_GATE.test(reason) && VERIFY.test(reason)) {
         trackLog.w(`${client}: ${reason}`, videoId);
         throw new VerificationRequiredError();
       }
@@ -343,7 +350,7 @@ export async function resolvePlayer(
       if (!config.ios || verdict) excludeClient(videoId, client, `${status}: ${reason} (${ms}ms)`, signed);
       else trackLog.w(`${client}: ${reason} (${ms}ms)`, videoId);
     } catch (error) {
-      if (error instanceof VerificationRequiredError) throw error;
+      if (error instanceof VerificationRequiredError || (config.ios && isYouTubeAccessDenied(error))) throw error;
       lastReason = String(error);
       // A request that never got an answer says nothing about the client. On
       // iOS it's the only one, and benching it would fail the track for ten minutes.

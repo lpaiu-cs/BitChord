@@ -12,6 +12,7 @@ const session = vi.hoisted(() => ({
   account: { actions: { execute: vi.fn() }, session: {} },
   signedIn: false,
   configure: vi.fn(),
+  addEventListener: vi.fn(),
   loadFile: vi.fn(),
   unload: vi.fn(),
 }));
@@ -29,13 +30,13 @@ vi.mock('youtubei.js/web', () => ({
 }));
 vi.mock('shaka-player/dist/shaka-player.compiled', () => ({
   default: {
-    util: { Error: class extends Error {} },
+    util: { Error: class extends Error { static Code = { BAD_HTTP_STATUS: 1001 }; } },
     polyfill: { installAll() {} },
     Player: class {
       configure = session.configure;
       attach() {}
       getNetworkingEngine() { return null; }
-      addEventListener() {}
+      addEventListener = session.addEventListener;
       unload = session.unload;
       load = session.loadFile;
     },
@@ -132,6 +133,50 @@ function nativeAudio() {
   vi.stubGlobal('fetch', fetch);
   return { engine: new YouTubeEngine(audio), audio, fetch, decipher, file };
 }
+
+it.each([401, 403, 429])('stops an iOS download on HTTP %d without refreshing the URL', async (status) => {
+  const { fetch } = nativeAudio();
+  fetch.mockResolvedValue(new Response('', { status }));
+  await expect(fetchTrackAudio('declinedaud')).rejects.toThrow(`HTTP ${status}`);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(session.guest.actions.execute).toHaveBeenCalledOnce();
+  expect(session.account.actions.execute).not.toHaveBeenCalled();
+});
+
+it('does not replace a prefetched player response after a media load refusal', async () => {
+  const { engine, fetch } = nativeAudio();
+  session.loadFile.mockRejectedValueOnce(new Error('HTTP 403'));
+  await engine.prepare('blockedfile');
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  await expect(engine.load('blockedfile')).rejects.toThrow('Couldn’t load the audio');
+  expect(session.guest.actions.execute).toHaveBeenCalledOnce();
+  expect(session.loadFile).toHaveBeenCalledOnce();
+});
+
+it('ends network recovery when the player endpoint returns a refusal', async () => {
+  const { engine, audio } = nativeAudio();
+  vi.useFakeTimers();
+  const fatal = vi.fn();
+  engine.onFatal = fatal;
+  await engine.load('refuserecov');
+  session.guest.actions.execute.mockRejectedValueOnce(new Error('HTTP 429'));
+  Object.defineProperties(audio, { currentTime: { value: 24, writable: true }, paused: { value: false } });
+  audio.dispatchEvent(new Event('waiting'));
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(fatal).toHaveBeenCalledExactlyOnceWith('refuserecov', expect.stringContaining('429'), false, 24);
+  expect(session.guest.actions.execute).toHaveBeenCalledTimes(2);
+});
+
+it('stops the web media player instead of switching clients on a midstream HTTP 429', async () => {
+  const { engine, audio } = nativeAudio();
+  engine.onFatal = vi.fn();
+  await engine.load('ratelimited');
+  Object.defineProperty(audio, 'currentTime', { value: 24 });
+  const onError = session.addEventListener.mock.calls.find(([event]) => event === 'error')![1];
+  onError({ detail: { code: 1001, data: [playlist, 429] } });
+  expect(engine.onFatal).toHaveBeenCalledExactlyOnceWith('ratelimited', expect.stringContaining('declined'), false, 24);
+  expect(session.guest.actions.execute).toHaveBeenCalledOnce();
+});
 
 it('lets native iOS audio resume after a buffer gap without a JavaScript rate change', async () => {
   const { engine } = nativeAudio();

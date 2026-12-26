@@ -24,6 +24,7 @@ export interface NativeQueue {
   repeat: RepeatMode;
   autoplay: boolean;
   allowRadio: boolean;
+  radioDenied?: boolean;
   hasContinuation: boolean;
   musicOnly: boolean;
 }

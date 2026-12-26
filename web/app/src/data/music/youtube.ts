@@ -1,4 +1,5 @@
 import type { Innertube, YT, YTNodes } from 'youtubei.js/web';
+import { isYouTubeAccessDenied } from '@/playback/youtube/access';
 import { getDiscoveryClient } from '@/playback/youtube/innertube';
 import { confirmedYtIdentity } from '@/extension/useYtAuth';
 import { rememberRelated } from './deviceHistory';
@@ -110,7 +111,10 @@ async function watchNext(yt: Innertube, playlistId?: string, videoId?: string) {
 export async function youtubeRadio(videoId: string): Promise<Radio> {
   const owner = confirmedYtIdentity();
   const yt = await getDiscoveryClient('current');
-  const mix = await watchNext(yt, 'RD' + videoId, videoId).catch(() => null);
+  const mix = await watchNext(yt, 'RD' + videoId, videoId).catch((error: unknown) => {
+    if (isYouTubeAccessDenied(error)) throw error;
+    return null;
+  });
   let tracks = (mix?.tracks ?? []).filter((t) => t.videoId !== videoId);
   if (!tracks.length) tracks = (mix?.related ?? []).filter((t) => t.videoId !== videoId);
   if (!tracks.length) {

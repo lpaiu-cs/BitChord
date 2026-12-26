@@ -56,6 +56,44 @@ it('surfaces a completed preload check once without another request, then accept
   expect(execute).toHaveBeenCalledTimes(2);
 });
 
+it('treats an unexplained LOGIN_REQUIRED as a verification request', async () => {
+  const { yt, execute } = request('');
+  await expect(resolvePlayer(yt, id)).rejects.toMatchObject({ name: 'VerificationRequiredError' });
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it.each([401, 403, 429])('surfaces an HTTP %d from preloading without a replacement player request', async (status) => {
+  const execute = vi.fn().mockRejectedValueOnce(new Error(`Request failed with status code ${status}`)).mockResolvedValue(ok);
+  const yt = { actions: { execute }, session: {} } as unknown as Innertube;
+  resolveAhead(yt, id);
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  resolveAhead(yt, id);
+  await expect(resolvePlayer(yt, id)).rejects.toThrow(String(status));
+  expect(execute).toHaveBeenCalledOnce();
+  await expect(resolvePlayer(yt, id)).resolves.toMatchObject({ videoId: id });
+});
+
+it.each([
+  { error: { code: 403, status: 'PERMISSION_DENIED' } },
+  { playabilityStatus: { status: 'UNPLAYABLE', reason: 'The page needs to be reloaded.' } },
+  { playabilityStatus: { status: 'ERROR', reason: 'The following content is not available on this app' } },
+  { playabilityStatus: { status: 'ERROR', reason: 'Sign in to confirm you’re not a bot' } },
+])('keeps a refusal in the raw player response from causing an automatic retry (%o)', async (data) => {
+  const execute = vi.fn().mockResolvedValueOnce({ data }).mockResolvedValue(ok);
+  const yt = { actions: { execute }, session: {} } as unknown as Innertube;
+  resolveAhead(yt, id);
+  await expect(resolvePlayer(yt, id)).rejects.toThrow('YouTube');
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it('retries an ordinary transient failure from preloading at play time', async () => {
+  const execute = vi.fn().mockRejectedValueOnce(new Error('HTTP 503')).mockResolvedValue(ok);
+  const yt = { actions: { execute }, session: {} } as unknown as Innertube;
+  resolveAhead(yt, id);
+  await expect(resolvePlayer(yt, id)).resolves.toMatchObject({ videoId: id });
+  expect(execute).toHaveBeenCalledTimes(2);
+});
+
 it('does not make an anonymous download request after a signed-in check', async () => {
   const { yt, execute } = request("Sign in to confirm you're not a bot");
   vi.mocked(getSignedInnertube).mockResolvedValueOnce(yt);

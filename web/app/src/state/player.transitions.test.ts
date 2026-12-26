@@ -41,6 +41,10 @@ vi.mock('@/playback/youtube/engine', () => ({
           if (params.action !== 'load') return;
           const base = { id: String(params.id), duration: 2484, position: Number(params.position), revision: 0 };
           notify = (event, details) => send({ ...base, event, paused: true, ...details });
+          if (params.videoId === 'rejected') {
+            send({ ...base, event: 'error', paused: true, terminal: true, accessDenied: true, message: 'Declined in this app.' });
+            return;
+          }
           const paused = !params.autoplay || params.routeRevision !== route;
           send({ ...base, event: 'ready', paused });
           if (!paused) send({ ...base, event: 'playing', paused });
@@ -167,6 +171,14 @@ it.each(['page', 'native', 'late event'])('keeps the next song stopped even on f
   expect(player().status).not.toBe('playing');
 });
 
+it('stops automatic advancement when Swift reports a client refusal without an HTTP status', async () => {
+  await play('a', 'rejected', 'c');
+  notify('ended');
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(calls.map(({ id }) => id)).toEqual(['a', 'rejected']);
+  expect(player()).toMatchObject({ status: 'error', error: 'Declined in this app.' });
+});
+
 it('tries each failing entry at most once per repeat-all cycle and allows manual retry', async () => {
   await play('a', 'b');
   usePlayer.setState({ repeat: 'all' });
@@ -265,6 +277,25 @@ it('does not wrap a partial playlist on network failure with repeat all enabled'
   expect(player().status).toBe('paused');
   expect(player().index).toBe(1);
   expect(calls).toHaveLength(1);
+});
+
+it('waits for the listener before reloading a denied continuation at the natural end', async () => {
+  const nextPage = vi.fn().mockRejectedValueOnce(new Error('HTTP 429'))
+    .mockResolvedValueOnce({ data: [song('101')], next: null });
+  usePlayer.setState({ repeat: 'all' });
+  player().playTracks([song('99'), song('100')], 1, { type: 'playlist', title: 'Long' }, nextPage);
+  await settle();
+  notify('ended');
+  await settle();
+  expect(nextPage).toHaveBeenCalledOnce();
+  expect(player().status).toBe('paused');
+  expect(player().index).toBe(1);
+  const page = player().playlistPage;
+  expect(page?.status).toBe('error');
+  if (page?.status === 'error') page.retry();
+  await settle();
+  expect(nextPage).toHaveBeenCalledTimes(2);
+  expect(player().queue.at(-1)?.track.videoId).toBe('101');
 });
 
 it('does not apply a delayed Next to a new station started from the same song', async () => {

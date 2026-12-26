@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import { config } from '@/config';
+import { isYouTubeAccessDenied } from './youtube/access';
 import { fetchWatchNext, searchCatalogSongs, searchVideos } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
 import { queries, ranked } from '@/data/match/trackMatcher';
@@ -223,7 +225,10 @@ export async function otherVersionOf(track: Track): Promise<{ track: Track; isVi
   // Video timing includes intros and outros the song doesn't have, so runtimes aren't held against each other.
   const target = { title: track.title, artist, durationSec: null, isVideo: info.isVideo };
   for (const query of queries(target)) {
-    const found = await (wantVideo ? searchVideos(query) : searchCatalogSongs(query)).catch(() => [] as Track[]);
+    const found = await (wantVideo ? searchVideos(query) : searchCatalogSongs(query)).catch((error: unknown) => {
+      if (config.ios && isYouTubeAccessDenied(error)) throw error;
+      return [] as Track[];
+    });
     const candidates = found
       .filter((t) => t.videoId && t.videoId !== track.videoId)
       .map((t) => ({ title: t.title, artist: artistLine(t), durationSec: t.durationSec, album: t.album?.name ?? null, track: t }));

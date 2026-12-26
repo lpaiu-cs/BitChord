@@ -300,6 +300,74 @@ final class NativeQueueTests: XCTestCase {
         try await checkLateRadio()
     }
 
+    func testRadioDenialSurvivesReattachmentAndAdvanceButKeepsQueuedSongs() async throws {
+        let fixture = try Fixture()
+        let gate = Gate()
+        var seeds: [String] = []
+        let player = fixture.player(radio: { video, _ in
+            seeds.append(video)
+            await gate.wait()
+            throw NativeStreamError.refused(429)
+        })
+        defer { gate.release(); player.reset() }
+        try await fixture.start(player, [first, second])
+        try fixture.queue(player, [first, second], allowRadio: true)
+        player.pageTerminated()
+        try await fixture.waitFor { gate.pending }
+        try player.handle(["id": "session", "action": "attach"])
+        gate.release()
+        try await fixture.waitFor { fixture.events.contains { $0["event"] as? String == "radioDenied" } }
+        XCTAssertTrue(fixture.transitions.isEmpty)
+        player.pageTerminated()
+        XCTAssertEqual(player.detachedAudio()?["radioDenied"] as? Bool, true)
+        XCTAssertEqual(player.detachedAudio()?["autoplay"] as? Bool, true)
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification,
+                                        object: try XCTUnwrap(fixture.items.first))
+        try await fixture.playing(second, sequence: 1)
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification,
+                                        object: try XCTUnwrap(fixture.items.last))
+        try await fixture.waitFor { fixture.events.contains { $0["event"] as? String == "ended" } }
+        XCTAssertEqual(seeds, [first.video])
+        XCTAssertEqual(fixture.requests, [first.video, second.video])
+        XCTAssertFalse(fixture.events.contains { $0["event"] as? String == "error" })
+
+        fixture.events.removeAll()
+        try await fixture.start(player, [third])
+        try fixture.queue(player, [third], allowRadio: true)
+        player.pageTerminated()
+        try await fixture.waitFor { player.detachedAudio()?["radioDenied"] as? Bool == true }
+        XCTAssertEqual(seeds, [first.video, third.video])
+    }
+
+    func testWebRadioDenialCancelsNativeRefillAndSurvivesQueueUpdates() async throws {
+        let fixture = try Fixture()
+        let gate = Gate()
+        var calls = 0
+        let player = fixture.player(radio: { [second] _, _ in
+            calls += 1
+            await gate.wait()
+            return [second.fields]
+        })
+        defer { gate.release(); player.reset() }
+        try await fixture.start(player, [first])
+        try fixture.queue(player, [first], allowRadio: true)
+        player.pageTerminated()
+        try await fixture.waitFor { gate.pending }
+        try player.handle(["action": "attach", "id": "session"])
+        try player.handle(["action": "queue", "id": "session", "sequence": 0, "entryId": first.id,
+                           "entries": [first.fields], "autoplay": true, "allowRadio": false, "radioDenied": true])
+        try fixture.queue(player, [first], allowRadio: true)
+        player.pageTerminated()
+        gate.release()
+        try await fixture.waitFor { gate.returned }
+        XCTAssertEqual(player.detachedAudio()?["radioDenied"] as? Bool, true)
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification,
+                                        object: try XCTUnwrap(fixture.items.first))
+        try await fixture.waitFor { fixture.events.contains { $0["event"] as? String == "ended" } }
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(fixture.transitions.isEmpty)
+    }
+
     func testLateRadioDoesNotOverridePauseOrUnplugAfterTheLastItemEnds() async throws {
         try await checkLateRadio { player, _ in player.remote("pause", nil) }
         try await checkLateRadio { _, center in
@@ -759,7 +827,7 @@ final class NativeQueueTests: XCTestCase {
     }
 
     func testReconnectionDoesNotRepeatVerificationOrRateLimitedPrefetch() async throws {
-        for error in [NativeStreamError.botCheck, .verification, .refused(429)] {
+        for error in [NativeStreamError.botCheck, .verification, .refused(429), .clientRejected] {
             let fixture = try Fixture()
             let player = fixture.player()
             defer { player.reset() }
@@ -773,7 +841,8 @@ final class NativeQueueTests: XCTestCase {
             XCTAssertTrue(player.remote("next", nil))
             try await fixture.waitFor { fixture.events.contains { $0["event"] as? String == "error" } }
             XCTAssertEqual(fixture.requests, [first.video, second.video])
-            XCTAssertEqual(fixture.events.last?["verification"] as? Bool, error != .refused(429))
+            XCTAssertEqual(fixture.events.last?["accessDenied"] as? Bool, true)
+            XCTAssertEqual(fixture.events.last?["verification"] as? Bool, error == .botCheck || error == .verification)
         }
     }
 
