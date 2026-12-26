@@ -96,7 +96,8 @@ it('records only a playing entry and does not count a resume or a prefetched que
   listener(playing, state);
   expect(recordPlays).toHaveBeenCalledTimes(1);
   expect(acknowledgeIosPlay).toHaveBeenCalledExactlyOnceWith(queue[5]!.entryId);
-  expect(recordPlays).toHaveBeenCalledWith([expect.objectContaining({ videoId: queue[5]!.track.videoId })]);
+  expect(recordPlays).toHaveBeenCalledWith([expect.objectContaining({ videoId: queue[5]!.track.videoId })],
+    expect.objectContaining({ status: 'playing' }));
 });
 
 it('only credits sustained progress once, excluding the restored position, scrubs, and pauses', () => {

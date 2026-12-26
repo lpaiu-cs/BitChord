@@ -1,3 +1,8 @@
+/** A membership notice is a valid page, with no recommendations to display. */
+export class MusicMembershipNotice extends Error {
+  override readonly name = 'MusicMembershipNotice';
+}
+
 /** The service refused this operation. A new user action can start another. */
 export class YouTubeAccessError extends Error {
   override readonly name: string = 'YouTubeAccessError';

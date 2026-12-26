@@ -146,7 +146,7 @@ export function useIosPlaybackSync(): void {
     let heardEntry: string | undefined;
     let sample: { owner: string; videoId: string; position?: number; heard: number } | undefined;
     const pending: Array<{ owner: string; id: string; track: RejoinedHistory['completed'][number] }> = [];
-    const flush = (refresh = false) => {
+    const flush = (refresh = false, liveEvent?: object) => {
       const identity = confirmedYtIdentity();
       if (!identity) return;
       if (sample && sample.owner !== identity) sample = undefined;
@@ -161,7 +161,9 @@ export function useIosPlaybackSync(): void {
         acknowledgeIosPlay(entry.id);
       }
       const last = tracks.at(-1);
-      if (last && recordPlays(tracks)) sample = { owner: identity, videoId: last.videoId, heard: 0 };
+      if (last && (liveEvent ? recordPlays(tracks, liveEvent) : recordPlays(tracks))) {
+        sample = { owner: identity, videoId: last.videoId, heard: 0 };
+      }
     };
     const stopWaiting = queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated' || event.action.type !== 'success') return;
@@ -204,7 +206,7 @@ export function useIosPlaybackSync(): void {
         if (owner) {
           pending.push({ owner, id: entry.entryId, track });
           if (pending.length > 100) pending.shift();
-          flush();
+          flush(false, s);
         }
       }
       if (sample && s.status !== 'playing') sample.position = undefined;

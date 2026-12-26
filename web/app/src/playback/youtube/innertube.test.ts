@@ -40,7 +40,7 @@ it('rejects a signed-out response and a Premium message returned instead of reco
   const contents = [{ itemSectionRenderer: { contents: [message] } }];
   const tabRenderer = { selected: true, content: { sectionListRenderer: { contents } } };
   call.mockResolvedValueOnce(reply({ contents: { singleColumnBrowseResultsRenderer: { tabs: [{ tabRenderer }] } } }));
-  await expect(fetchAccountHome()).rejects.toThrow();
+  await expect(fetchAccountHome()).rejects.toThrow('Premium offer');
   expect(call).toHaveBeenCalledTimes(2);
 });
 

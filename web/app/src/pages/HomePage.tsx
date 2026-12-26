@@ -6,7 +6,7 @@ import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/Sta
 import { useAccountHome, useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import { config } from '@/config';
 import { useRefreshYtAuth, useYtAuth } from '@/extension/useYtAuth';
-import { isYouTubeAccessDenied } from '@/playback/youtube/access';
+import { isYouTubeAccessDenied, MusicMembershipNotice } from '@/playback/youtube/access';
 import { useDeviceHistory } from '@/data/music/deviceHistory';
 import { discoveryArtists, discoverTracks, listeningProfile } from '@/data/music/recommendations';
 import { searchYouTubeVideos } from '@/data/music/youtube';
@@ -48,7 +48,8 @@ function IOSHome() {
     return <AccountHome key={channel} channel={channel} />;
   }
   if (auth.state === 'ready' && (auth.failed || auth.auth.problem || auth.auth.signedIn)) {
-    return <DeviceHome localOnly retry={() => refresh.mutate()} />;
+    return <DeviceHome localOnly retry={() => refresh.mutate()} checkingMusic={refresh.isPending}
+      message="Check your YouTube sign-in to load recommendations." />;
   }
   return <DeviceHome />;
 }
@@ -56,6 +57,9 @@ function IOSHome() {
 function AccountHome({ channel }: { channel: string }) {
   const busy = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
   const home = useAccountHome(channel, busy);
+  // React Query clears the error as a retry starts. Keep the existing
+  // shelves and the reason visible while the new request is in flight.
+  const [retryFrom, setRetryFrom] = useState<Error | null>(null);
   if (home.data) {
     return (
       <>
@@ -65,11 +69,26 @@ function AccountHome({ channel }: { channel: string }) {
       </>
     );
   }
-  if (!home.isError) return <HomeSkeleton />;
-  return <DeviceHome localOnly={isYouTubeAccessDenied(home.error)} retry={() => void home.refetch()} />;
+  const error = home.error ?? retryFrom;
+  if (!error) return <HomeSkeleton />;
+  const offer = error instanceof MusicMembershipNotice;
+  const denied = isYouTubeAccessDenied(error);
+  const reason = offer ? 'YouTube Music returned a Premium offer without recommendations.'
+    : denied ? 'YouTube declined the request. Check your account before trying again.'
+    : /timed out/i.test(error.message) ? 'YouTube Music took too long to respond.'
+    : 'Couldn’t load recommendations from YouTube Music.';
+  const message = home.errorUpdateCount > 1 ? `Retry ${home.errorUpdateCount - 1} · ${reason}` : reason;
+  return <DeviceHome localOnly={denied} checkingMusic={home.isFetching} message={message} offer={offer}
+    retry={() => {
+      if (home.isFetching) return;
+      setRetryFrom(error);
+      void home.refetch({ cancelRefetch: false });
+    }} />;
 }
 
-function DeviceHome({ localOnly = false, retry }: { localOnly?: boolean; retry?: () => void }) {
+function DeviceHome({ localOnly = false, retry, checkingMusic, message, offer }: {
+  localOnly?: boolean; retry?: () => void; checkingMusic?: boolean; message?: string; offer?: boolean;
+}) {
   const { tracks, enabled, checking, listening, related, ratings, watchMatches } = useDeviceHistory();
   const profile = useMemo(() => listeningProfile(enabled ? tracks : [], listening, Date.now(), ratings, watchMatches),
     [enabled, tracks, listening, ratings, watchMatches]);
@@ -89,9 +108,18 @@ function DeviceHome({ localOnly = false, retry }: { localOnly?: boolean; retry?:
   return (
     <HomeFeed recent={tracks.slice(0, RECENT_LIMIT)} personal={personal} localOnly={localOnly}>
       {retry && (
-        <div className="mx-(--body-gutter) mt-3 flex items-center justify-between gap-3 type-callout text-secondary">
-          <span>{personal ? 'On-device picks' : 'Music unavailable'}</span>
-          <button className="min-h-11 type-callout-emphasized text-key" onClick={retry}>Retry YouTube Music</button>
+        <div className="mx-(--body-gutter) mt-3 type-callout text-secondary">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-primary">{personal ? 'On-device picks' : 'Music unavailable'}</span>
+            <button className="min-h-11 type-callout-emphasized text-key disabled:opacity-60"
+              disabled={checkingMusic} onClick={retry}>{checkingMusic ? 'Checking…' : 'Retry YouTube Music'}</button>
+          </div>
+          <p role="status" aria-live="polite">
+            {checkingMusic ? 'Checking YouTube Music…' : message}
+            {offer && !checkingMusic && (
+              <> <a className="font-semibold text-key" href="https://music.youtube.com/" target="_blank" rel="noreferrer">Open YouTube Music</a></>
+            )}
+          </p>
         </div>
       )}
       {personal && <DevicePicks profile={profile} related={related} localOnly={localOnly} />}

@@ -171,6 +171,19 @@ describe('history reporting', () => {
       expect(pings).toHaveLength(1);
     });
 
+    it('records late success without restarting a closed reporting session', async () => {
+      let finish!: (status: number) => void;
+      pingStatus.mockReturnValueOnce(new Promise((ok) => { finish = ok; }));
+      start();
+      await tick(5);
+      player.setState({ status: 'paused' });
+      ended.forEach((listener) => listener());
+      finish(204);
+      await tick(10);
+      expect(recordShareState).toHaveBeenCalledWith('listener', 'abcdefghijk', 'sent', 'play-receipt');
+      expect(pings).toHaveLength(1);
+    });
+
     it('blocks an owner even when the first denial arrives on a later track', async () => {
       owner = 'late-refusal';
       let finish!: (status: number) => void;

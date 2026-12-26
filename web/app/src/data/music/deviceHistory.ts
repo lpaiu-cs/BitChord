@@ -26,6 +26,7 @@ interface DeviceHistory {
   ratings?: Ratings;
   // Session only. Never copy the account's video list into local storage.
   watchMatches?: string[];
+  receipts?: Record<string, string>;
   // A small in-memory pool from normal radio requests. Not a second history.
   related?: { seed: string; tracks: Track[] }[];
 }
@@ -100,15 +101,24 @@ function edit(change: (history: DeviceHistory) => DeviceHistory) {
   if (next === before) return;
   queryClient.setQueryData([storageKey], next);
   try {
-    localStorage.setItem(storageKey, JSON.stringify({ ...next, related: undefined, watchMatches: undefined }));
+    localStorage.setItem(storageKey, JSON.stringify({ ...next, related: undefined, watchMatches: undefined, receipts: undefined }));
   } catch {
     // A full store still allows this session's history. Never interrupt audio.
   }
 }
 
+// Both playback observers receive the same Zustand state object for one
+// transition. Link that exact event to a successful write, regardless of
+// subscription order. The weak keys do not retain player or queue snapshots.
+const playEvents = new WeakMap<object, string>();
+let nextReceipt = 0;
+export function playReceipt(event: object) {
+  return playEvents.get(event);
+}
+
 // AVPlayer can return many entries after WebKit restarts. Merge the whole
 // batch (oldest first) in memory, then publish and write the profile once.
-export function recordPlays(plays: Track[]): boolean {
+export function recordPlays(plays: Track[], event?: object): boolean {
   const counts = new Map<string, number>();
   const recent: Track[] = [];
   for (let i = plays.length - 1; i >= 0; i--) {
@@ -143,17 +153,18 @@ export function recordPlays(plays: Track[]): boolean {
       } else if (before) listening[videoId] = before;
     }
     const related = h.related?.filter(({ seed }) => retained.has(seed));
-    return { ...h, tracks, listening, related, watchMatches: h.watchMatches?.filter((id) => retained.has(id)) };
+    const receipts = Object.fromEntries(Object.entries(h.receipts ?? {}).filter(([id]) => retained.has(id) && !counts.has(id)));
+    // Only an actual live start can own a report. Never use a restored
+    // row, an earlier listen, or a delayed batch of detached queue entries.
+    const current = plays.at(-1);
+    if (event && current && current.videoId === recent[0]?.videoId && retained.has(current.videoId)) {
+      const receipt = String(++nextReceipt);
+      receipts[current.videoId] = receipt;
+      playEvents.set(event, receipt);
+    }
+    return { ...h, tracks, listening, related, receipts, watchMatches: h.watchMatches?.filter((id) => retained.has(id)) };
   });
   return recorded;
-}
-
-// Capture the specific local occurrence before asynchronous delivery.
-export function playReceipt(owner: string, videoId: string): string | undefined {
-  if (owner === 'anonymous' || confirmedYtIdentity() !== owner) return;
-  const h = queryClient.getQueryData<DeviceHistory>([key(owner)]);
-  const stats = h?.listening?.[videoId];
-  if (h?.enabled && stats) return stats.lastPlayedAt + '/' + stats.count;
 }
 
 /** A late result may belong to a previous queue item. Never update a
@@ -162,7 +173,7 @@ export function recordShareState(owner: string, videoId: string, state: ShareSta
   if (owner === 'anonymous' || confirmedYtIdentity() !== owner) return;
   edit((h) => {
     const stats = h.listening?.[videoId];
-    if (!h.enabled || !stats || !receipt || receipt !== playReceipt(owner, videoId) || stats.shareState === state) return h;
+    if (!h.enabled || !stats || !receipt || receipt !== h.receipts?.[videoId] || stats.shareState === state) return h;
     return { ...h, listening: { ...h.listening, [videoId]: { ...stats, shareState: state } } };
   });
 }
@@ -227,10 +238,12 @@ export function forgetPlay(videoId: string) {
   edit((h) => {
     const listening = { ...h.listening };
     delete listening[videoId];
+    const receipts = { ...h.receipts };
+    delete receipts[videoId];
     const ratings = { ...h.ratings };
     delete ratings[videoId];
     const tracks = h.tracks.filter((t) => t.videoId !== videoId);
-    return { ...h, tracks, listening, watchMatches: h.watchMatches?.filter((id) => id !== videoId), ratings: tracks.length ? ratings : undefined,
+    return { ...h, tracks, listening, receipts, watchMatches: h.watchMatches?.filter((id) => id !== videoId), ratings: tracks.length ? ratings : undefined,
       related: h.related?.filter((r) => r.seed !== videoId)
         .map((r) => ({ ...r, tracks: r.tracks.filter((t) => t.videoId !== videoId) })) };
   });
@@ -238,10 +251,10 @@ export function forgetPlay(videoId: string) {
 
 export function clearDeviceHistory(field: 'searches' | 'tracks') {
   edit((h) => field === 'tracks'
-    ? { ...h, tracks: [], listening: undefined, ratings: undefined, related: undefined, watchMatches: undefined }
+    ? { ...h, tracks: [], listening: undefined, ratings: undefined, related: undefined, watchMatches: undefined, receipts: undefined }
     : { ...h, searches: [] });
 }
 
 export function setDeviceHistoryEnabled(enabled: boolean) {
-  edit((h) => ({ ...h, enabled, watchMatches: undefined }));
+  edit((h) => ({ ...h, enabled, watchMatches: undefined, receipts: undefined }));
 }

@@ -1,5 +1,5 @@
 import type { Innertube, Types } from 'youtubei.js/web';
-import { isYouTubeAccessDenied, YouTubeAccessError } from './access';
+import { isYouTubeAccessDenied, MusicMembershipNotice, YouTubeAccessError } from './access';
 import { config } from '@/config';
 import { getBridge } from '@/extension/bridge';
 import { confirmedYtIdentity, ensureYtAuth, identityOf, noteMusicIdentity } from '@/extension/useYtAuth';
@@ -116,6 +116,20 @@ function checkBrowseAccess(request: typeof fetch, signed = false): typeof fetch 
         throw new YouTubeAccessError('Check your YouTube sign-in.');
       }
       if (isYouTubeAccessDenied(data)) throw new YouTubeAccessError('YouTube declined this request. Try again later.');
+      // youtubei.js expects music shelves. Recognize a message-only Home
+      // before parsing drops the membership prompt. A promo mixed with real
+      // recommendations must never suppress those shelves.
+      if (signed && url.pathname.endsWith('/browse') && typeof init?.body === 'string' &&
+          /"browseId"\s*:\s*"FEmusic_home"/.test(init.body)) {
+        const tabs = data?.contents?.singleColumnBrowseResultsRenderer?.tabs;
+        const tab = tabs?.find((t: { tabRenderer?: { selected?: boolean } }) => t.tabRenderer?.selected) ?? tabs?.[0];
+        const rows = tab?.tabRenderer?.content?.sectionListRenderer?.contents;
+        const entries = rows?.length === 1 && rows[0]?.itemSectionRenderer?.contents;
+        const message = entries?.length === 1 && entries[0]?.messageRenderer;
+        if (message && /premium|프리미엄|FEmusic_upsell/i.test(JSON.stringify(message))) {
+          throw new MusicMembershipNotice('YouTube Music returned a Premium offer.');
+        }
+      }
       return data;
     };
     return response;

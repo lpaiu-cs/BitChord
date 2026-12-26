@@ -216,9 +216,11 @@ async function open(target: Play): Promise<void> {
       }
       const cpn = newCpn();
       const status = await ping(target, await statsUrl(tracking.playback, cpn));
-      if (play !== target || status === undefined) return;
-      if (!permitted(target)) return;
+      if (status === undefined) return;
       outcome(target, 'sent');
+      // A delivered report can outlive its song. Only the active play may
+      // start a session or schedule further network requests.
+      if (play !== target || !permitted(target)) return;
       const start = target.ios?.start ?? 0;
       play = { ...target, cpn, tracking, reported: start, flushingTo: start, atrSent: false, heard: target.ios?.last ?? 0 };
       trackLog.i(`history: playback report sent (HTTP ${status})`);
@@ -303,16 +305,18 @@ function observeIos(videoId: string, playing: boolean, paused: boolean) {
       return;
     }
     play = { videoId, ios: { owner, start: head.sec, last: head.sec, elapsed: 0, at: now, moving, opening: false } };
-    if (declined.has(owner)) {
-      const held = play;
-      queueMicrotask(() => {
-        if (held.ios && play === held) {
-          held.ios.receipt = playReceipt(owner, videoId);
-          outcome(held, 'declined');
-          held.refused = true;
-        }
-      });
-    }
+    const event = usePlayer.getState();
+    const held = play;
+    // The device history observer may run after this one in the same
+    // notification. Never infer a receipt later from the track ID.
+    queueMicrotask(() => {
+      if (!held.ios) return;
+      held.ios.receipt = playReceipt(event);
+      if (declined.has(owner)) {
+        outcome(held, 'declined');
+        held.refused = true;
+      }
+    });
     return;
   }
   const ios = play.ios;
@@ -340,7 +344,6 @@ function observeIos(videoId: string, playing: boolean, paused: boolean) {
     // replay of old rows or fallback client if this one fails.
     if (moving && ios.elapsed >= 1 && !ios.opening) {
       ios.opening = true;
-      ios.receipt = playReceipt(ios.owner, videoId);
       void open(play);
     }
     return;

@@ -12,6 +12,7 @@ import { fetchAccountHome, fetchHome, setTrackDisliked, setTrackLiked, type Page
 import { useSetRating } from '@/data/music/queries';
 import { searchYouTubeVideos } from '@/data/music/youtube';
 import { usePlayer } from '@/state/player';
+import { MusicMembershipNotice } from '@/playback/youtube/access';
 import type { Shelf, Track } from '@/data/music/types';
 import HomePage from './HomePage';
 
@@ -250,6 +251,34 @@ it('does not expose late replies after switching channel or signing out', async 
   await settle(() => section('Public playlists'));
   expect(section('Second feed')).toBeNull();
   expect(fetchAccountHome).toHaveBeenCalledTimes(2);
+});
+
+it('keeps local picks visible and explicitly reports a second Premium notice on retry', async () => {
+  login('listener');
+  recordPlay(song(1, 'Device artist'), 4);
+  vi.mocked(searchYouTubeVideos).mockResolvedValue(page([]));
+  let reject!: (error: Error) => void;
+  vi.mocked(fetchAccountHome).mockRejectedValueOnce(new MusicMembershipNotice())
+    .mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }))
+    .mockResolvedValueOnce(feed('Available now'));
+  await render();
+  await settle(() => host.textContent?.includes('Premium offer'));
+  expect(host.querySelector('a[href="https://music.youtube.com/"]')).toBeTruthy();
+  await act(async () => {
+    button('Retry YouTube Music')!.click();
+    button('Retry YouTube Music')?.click();
+  });
+  await settle(() => button('Checking…')?.disabled);
+  expect(section('Listen Again')).not.toBeNull();
+  expect(fetchAccountHome).toHaveBeenCalledTimes(2);
+  await act(async () => reject(new MusicMembershipNotice()));
+  await settle(() => host.textContent?.includes('Retry 1 · YouTube Music returned a Premium offer'));
+  expect(section('Listen Again')).not.toBeNull();
+  await act(async () => button('Retry YouTube Music')!.click());
+  await settle(() => section('Available now'));
+  expect(host.textContent).not.toContain('Premium offer');
+  expect(section('Listen Again')).toBeNull();
+  expect(fetchAccountHome).toHaveBeenCalledTimes(3);
 });
 
 it('uses only local results on an access refusal and returns to Music on an explicit retry', async () => {
